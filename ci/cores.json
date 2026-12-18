@@ -169,5 +169,34 @@
   "cmake": "-DENABLE_LIBRETRO=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_C_FLAGS=-DIOS -DCMAKE_CXX_FLAGS=-DIOS -DIOS=ON -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DENABLE_OPT=OFF",
   "target": "citra_libretro",
   "timeout": 150
+ },
+ {
+  "name": "nestopia",
+  "repo": "nestopia",
+  "commit": "d071ee07c39b5501bb7de5122beae05e11649fc6",
+  "dir": "libretro",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "parallel_n64",
+  "repo": "parallel-n64",
+  "commit": "df52ac47ba39cc9708ce493cd046950d8a51c886",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "desmume",
+  "repo": "desmume",
+  "commit": "95b4d798731caa809125b6c3c11d17cc332ff6ef",
+  "dir": "desmume/src/frontend/libretro",
+  "makefile": "Makefile.libretro"
+ },
+ {
+  "name": "mgba",
+  "repo": "mgba",
+  "commit": "0756cfb071bf1031b60777cfa02efa360a015c32",
+  "dir": "build",
+  "cmake": "-DBUILD_LIBRETRO=ON -DBUILD_QT=OFF -DBUILD_SDL=OFF -DBUILD_GL=OFF -DBUILD_GLES2=OFF -DBUILD_GLES3=OFF -DUSE_EPOXY=OFF -DUSE_FFMPEG=OFF -DUSE_SQLITE3=OFF -DUSE_LIBZIP=OFF -DUSE_MINIZIP=OFF -DUSE_ELF=OFF -DUSE_LZMA=OFF -DUSE_DISCORD_RPC=OFF -DUSE_EDITLINE=OFF -DUSE_PNG=OFF -DUSE_ZLIB=OFF -DSKIP_LIBRARY=ON -DBUILD_SHARED=OFF -DBUILD_STATIC=OFF -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0",
+  "target": "mgba_libretro"
  }
 ]
