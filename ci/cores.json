@@ -1,0 +1,174 @@
+[
+ {
+  "name": "snes9x",
+  "repo": "snes9x",
+  "commit": "af870e0e46e02c64818d02db221040cc06d4aafc",
+  "dir": "libretro",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "fceumm",
+  "repo": "libretro-fceumm",
+  "commit": "fb919fb6fa881aaa6279b765d480220579e5c606",
+  "dir": ".",
+  "makefile": "Makefile.libretro"
+ },
+ {
+  "name": "gambatte",
+  "repo": "gambatte-libretro",
+  "commit": "c29be25df4e65241cb91830f138e2ef93a4cbdbd",
+  "dir": ".",
+  "makefile": "Makefile.libretro"
+ },
+ {
+  "name": "vba_next",
+  "repo": "vba-next",
+  "commit": "3368846492beb2632d8d6b013582abb3b720689e",
+  "dir": ".",
+  "makefile": "Makefile.libretro"
+ },
+ {
+  "name": "stella2014",
+  "repo": "stella2014-libretro",
+  "commit": "7d1361e407e63f29e52892655069e5fb4096e691",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "mednafen_vb",
+  "repo": "beetle-vb-libretro",
+  "commit": "3d8052cfee21bf3987545edc684c37f150155d4f",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "genesis_plus_gx",
+  "repo": "Genesis-Plus-GX",
+  "commit": "51348f65738b0c75f4b8b4488fbc67645e3769af",
+  "dir": ".",
+  "makefile": "Makefile.libretro"
+ },
+ {
+  "name": "picodrive",
+  "repo": "picodrive",
+  "commit": "dbdec263599e9aed2a845899ee7e2c32ee74ef0c",
+  "dir": ".",
+  "makefile": "Makefile.libretro"
+ },
+ {
+  "name": "mednafen_saturn",
+  "repo": "beetle-saturn-libretro",
+  "commit": "0094b49fc0c01acb6d6636506559ed6c7378ae1f",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "mednafen_pce_fast",
+  "repo": "beetle-pce-fast-libretro",
+  "commit": "2e08e70fdb558ad865b738d48ffab5b03c4716e7",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "mednafen_ngp",
+  "repo": "beetle-ngp-libretro",
+  "commit": "a50d5ac288a81f2104ddf43195a4efdd15c72227",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "mednafen_wswan",
+  "repo": "beetle-wswan-libretro",
+  "commit": "4b01295838ea89e3f1355bbe4cb5cf98aa6108cd",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "fbneo",
+  "repo": "FBNeo",
+  "commit": "7db9116deaf31c24785f9c0cb5831a22ee4383a1",
+  "dir": "src/burner/libretro",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "melonds",
+  "repo": "melonds",
+  "commit": "4081e8358e66f1ea11879560be6b813dfeaab75a",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "mame2003_plus",
+  "repo": "mame2003-plus-libretro",
+  "commit": "a5b964d727f9079fa15f1e86d4d24fa5e245d094",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "pcsx_rearmed",
+  "repo": "pcsx_rearmed",
+  "commit": "e18c57469424764a191275868fa292da5899cb42",
+  "dir": ".",
+  "makefile": "Makefile.libretro"
+ },
+ {
+  "name": "mupen64plus_next",
+  "repo": "mupen64plus-libretro-nx",
+  "commit": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "parallel_dc",
+  "repo": "flycast",
+  "commit": "af8f31fbb6a55af579447054630ffd94af854cb5",
+  "dir": ".",
+  "makefile": "Makefile"
+ },
+ {
+  "name": "ppsspp",
+  "owner": "hrydgard",
+  "repo": "ppsspp",
+  "commit": "cff8ff8fc30f6402ce731dc8cd92848865925974",
+  "dir": "build",
+  "cmake": "-DCMAKE_TOOLCHAIN_FILE=cmake/Toolchains/ios.cmake -DLIBRETRO=ON",
+  "target": "ppsspp_libretro",
+  "outdir": "lib",
+  "assets": "assets",
+  "assetsName": "PPSSPP"
+ },
+ {
+  "name": "dolphin",
+  "repo": "dolphin",
+  "commit": "255dd775a7b32dd3f92fb6f82a82d2bcf93f8bc0",
+  "dir": "build/ios-arm64",
+  "cmake": "-DCMAKE_POSITION_INDEPENDENT_CODE=ON -DIOS=ON -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 -DLIBRETRO=ON",
+  "target": "dolphin_libretro",
+  "brew": "mbedtls zlib",
+  "assets": "Data/Sys",
+  "assetsName": "dolphin-emu/Sys",
+  "timeout": 150
+ },
+ {
+  "name": "play",
+  "owner": "jpd002",
+  "repo": "Play-",
+  "commit": "c15873b58aeaa6ae6dd0e2886b6d4804afa9c76d",
+  "dir": "build",
+  "cmake": "-DCMAKE_TOOLCHAIN_FILE=deps/Dependencies/cmake-ios/ios.cmake -DTARGET_IOS=ON -DBUILD_PLAY=OFF -DBUILD_TESTS=OFF -DBUILD_LIBRETRO_CORE=ON",
+  "generator": "Xcode",
+  "target": "play_libretro",
+  "timeout": 120
+ },
+ {
+  "name": "azahar",
+  "owner": "azahar-emu",
+  "repo": "azahar",
+  "commit": "5f885223e336d9059835cc37255a3999f7dcb042",
+  "dir": "build/ios-arm64",
+  "cmake": "-DENABLE_LIBRETRO=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_C_FLAGS=-DIOS -DCMAKE_CXX_FLAGS=-DIOS -DIOS=ON -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DENABLE_OPT=OFF",
+  "target": "citra_libretro",
+  "runner": "macos-26",
+  "timeout": 150
+ }
+]
