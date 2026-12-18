@@ -53,7 +53,7 @@ jobs:
           if [ -n "${{ matrix.core.brew }}" ]; then brew install ${{ matrix.core.brew }}; fi
           git clone --filter=blob:none https://github.com/${{ matrix.core.owner || 'libretro' }}/${{ matrix.core.repo }}.git src
           git -C src checkout ${{ matrix.core.commit }}
-          git -C src submodule update --init --recursive --depth 1 || git -C src submodule update --init --recursive
+          git -C src submodule update --init --recursive --depth 1 || git -C src submodule update --init --recursive || true
           # Cambios propios de retroGame sobre el código del emulador (si los hay).
           if [ -f "ci/patches/${{ matrix.core.name }}.sh" ]; then sh "ci/patches/${{ matrix.core.name }}.sh" src; fi
           # Los Makefile piden iOS 8 o 5; Xcode actual exige una versión moderna.
