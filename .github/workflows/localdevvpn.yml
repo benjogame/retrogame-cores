@@ -1,0 +1,76 @@
+# Compila LocalDevVPN (código libre de jkcoxson/LocalDevVPN) como .ipa sin firmar para iPad.
+# StikDebug lo usa como VPN local (loopback). Apple lo retiró del App Store.
+# Ojo: usa una extensión de red (Packet Tunnel); para que la VPN funcione, la firma debe
+# conservar el permiso «Network Extensions», que Apple solo da a cuentas de desarrollador de pago.
+name: Compilar LocalDevVPN
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['.github/workflows/localdevvpn.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM: jkcoxson/LocalDevVPN
+  COMMIT: 7b4ebe74c42ec05a02f91b44c62c42b1cfd9240d   # 10-dic-2026, versión 1.4.0
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - name: Descargar código
+        run: |
+          git clone --filter=blob:none https://github.com/$UPSTREAM.git src
+          git -C src checkout $COMMIT
+
+      - name: Elegir Xcode más nuevo
+        run: |
+          XC=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XC"
+          xcodebuild -version
+
+      - name: Compilar (sin firma)
+        working-directory: src
+        run: |
+          set -o pipefail
+          printf 'DEVELOPMENT_TEAM =\nORG_IDENTIFIER = com.benjogame\nCODE_SIGN_STYLE = Manual\n' > CodeSigning.xcconfig
+          xcodebuild -project LocalDevVPN.xcodeproj -scheme LocalDevVPN \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build | tee ../build.log | grep -E 'error:|warning: .*entitle|BUILD' || true
+          test -d dd/Build/Products/Release-iphoneos/LocalDevVPN.app
+
+      - name: Empaquetar .ipa
+        run: |
+          set -e
+          APP=src/dd/Build/Products/Release-iphoneos/LocalDevVPN.app
+          ls "$APP/PlugIns"
+          # Firma provisional (ad hoc) que deja dentro los permisos de VPN; Sideloadly/iLoader vuelven a firmar.
+          codesign -f -s - --entitlements src/TunnelProv/TunnelProv.entitlements "$APP/PlugIns/TunnelProv.appex"
+          codesign -f -s - --entitlements src/LocalDevVPN/LocalDevVPN.entitlements "$APP"
+          codesign -d --entitlements - "$APP/PlugIns/TunnelProv.appex"
+          mkdir Payload && cp -R "$APP" Payload/
+          zip -qry LocalDevVPN.ipa Payload
+          ls -l LocalDevVPN.ipa
+
+      - name: Publicar en la versión «localdevvpn»
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release view localdevvpn >/dev/null 2>&1 || \
+            gh release create localdevvpn --title "LocalDevVPN para iPad (sin firmar)" \
+              --notes "LocalDevVPN 1.4.0 compilado desde https://github.com/jkcoxson/LocalDevVPN (commit $COMMIT). Instalar con Sideloadly o iLoader."
+          gh release upload localdevvpn LocalDevVPN.ipa --clobber
+
+      - name: Guardar registro si falla
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: localdevvpn-build-log
+          path: build.log
