@@ -315,7 +315,7 @@ index 694bf548d..0093966d2 100644
 +	return (id == RETRO_MEMORY_SYSTEM_RAM && VMManager::HasValidVM()) ? Ps2MemSize::MainRam : 0;
  }
 diff --git a/pcsx2/CMakeLists.txt b/pcsx2/CMakeLists.txt
-index 7bd6f5b08..fe87eff14 100644
+index 7bd6f5b08..f744ea8ac 100644
 --- a/pcsx2/CMakeLists.txt
 +++ b/pcsx2/CMakeLists.txt
 @@ -1421,6 +1421,7 @@ if(APPLE)
@@ -334,6 +334,14 @@ index 7bd6f5b08..fe87eff14 100644
  	)
  endif()
  
+@@ -2288,6 +2290,7 @@ if (APPLE)
+ 	# MTLFXSpatialScalerDescriptor, because the header is there and
+ 	# PCSX2_HAS_METALFX is 1.
+ 	if(NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS"
++	   AND NOT CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator"
+ 	   AND (ARMSX2_REAL_DEVICE OR ARMSX2_MAC_CATALYST OR ENABLE_LIBRETRO
+ 	        OR NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+ 		target_link_options(PCSX2_FLAGS INTERFACE "SHELL:-weak_framework MetalFX")
 diff --git a/pcsx2/GS/Renderers/Common/GSRenderer.cpp b/pcsx2/GS/Renderers/Common/GSRenderer.cpp
 index b29c11a53..ab87b8a19 100644
 --- a/pcsx2/GS/Renderers/Common/GSRenderer.cpp

@@ -7,7 +7,7 @@ name: Probar PS2
 on:
   push:
     branches: [main, 'claude/**']
-    paths: ['ci/patches/play.*', 'ci/pruebas/ps2/**']
+    paths: ['ci/patches/play.*', 'ci/pruebas/ps2/**', 'ci/pruebas/banco*']
   workflow_dispatch:
 
 permissions:
@@ -80,7 +80,7 @@ jobs:
           xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b | tail -1
           sysctl -n machdep.cpu.brand_string
           export SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$PWD/regla_ios26.dylib"
-          FALLOS=0
+          FALLOS=0; CIERRES=0
           probar() { # nombre, archivo, segundos, opciones…
             NOMBRE=$1; JUEGO=$2; SEG=$3; shift 3
             mkdir -p "resultados/$NOMBRE"
@@ -91,6 +91,8 @@ jobs:
             grep -v "^LIBRETRO\|InitializeImpl" "resultados/$NOMBRE/salida.txt" | tail -40
             echo "código de salida: $RC"
             [ $RC = 0 ] || FALLOS=$((FALLOS + 1))
+            # 2 a 6 son errores del propio banco o del juego; lo demás es que el emulador se cerró.
+            if [ $RC = 1 ] || [ $RC -gt 6 ]; then CIERRES=$((CIERRES + 1)); fi
           }
           probar autoprueba rgtest.elf 15
           probar vu1 vu1.elf 12
@@ -100,8 +102,8 @@ jobs:
           for f in $(find resultados -name '*.ppm'); do sips -s format png "$f" --out "${f%.ppm}.png" >/dev/null 2>&1 && rm "$f"; done
           cp ~/Library/Logs/DiagnosticReports/banco* resultados/ 2>/dev/null
           cp ~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs/CrashReporter/banco* resultados/ 2>/dev/null
-          echo "Programas que fallaron: $FALLOS"
-          if [ "${{ matrix.variante }}" = anterior ]; then [ $FALLOS -gt 0 ]; else [ $FALLOS = 0 ]; fi
+          echo "Programas que fallaron: $FALLOS (cierres del emulador: $CIERRES)"
+          if [ "${{ matrix.variante }}" = anterior ]; then [ $CIERRES -gt 0 ]; else [ $FALLOS = 0 ]; fi
         shell: bash --noprofile --norc {0}
       - if: always()
         uses: actions/upload-artifact@v4

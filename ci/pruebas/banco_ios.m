@@ -18,6 +18,9 @@ bool plat_gl_create(unsigned w, unsigned h) {
     g_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
     if (!g_ctx || ![EAGLContext setCurrentContext:g_ctx]) return false;
     printf("Gráficos: %s · %s\n", glGetString(GL_RENDERER), glGetString(GL_VERSION));
+    // El simulador dibuja por software y no admite imágenes tan grandes como las que Play! reserva (5120×3584).
+    GLint max = 0; glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &max);
+    if (max > 0) { if (w > (unsigned)max) w = max; if (h > (unsigned)max) h = max; }
     glGenFramebuffers(1, &g_fbo); glBindFramebuffer(GL_FRAMEBUFFER, g_fbo);
     NSDictionary *attrs = @{ (id)kCVPixelBufferIOSurfacePropertiesKey: @{}, (id)kCVPixelBufferOpenGLESCompatibilityKey: @YES };
     if (CVPixelBufferCreate(NULL, w, h, kCVPixelFormatType_32BGRA, (__bridge CFDictionaryRef)attrs, &g_pb) == 0
@@ -33,7 +36,9 @@ bool plat_gl_create(unsigned w, unsigned h) {
     GLuint depth; glGenRenderbuffers(1, &depth); glBindRenderbuffer(GL_RENDERBUFFER, depth);
     glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, w, h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
-    return glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+    if (status != GL_FRAMEBUFFER_COMPLETE) printf("Lienzo de %ux%u incompleto: 0x%x, error 0x%x, máximo %d\n", w, h, status, glGetError(), max);
+    return status == GL_FRAMEBUFFER_COMPLETE;
 }
 void plat_gl_make_current(void) { if (g_ctx && [EAGLContext currentContext] != g_ctx) [EAGLContext setCurrentContext:g_ctx]; }
 uintptr_t plat_gl_framebuffer(void) { return g_fbo; }
