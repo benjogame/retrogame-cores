@@ -32,6 +32,8 @@ correr() {
   local i=0
   xcrun simctl launch --console --terminate-running-process "$SIM" "$1" > "$3" 2>&1 & P=$!
   while [ $i -lt "$2" ] && kill -0 $P 2>/dev/null; do sleep 5; i=$((i+5)); done
+  # Con PILAS=<archivo> guarda qué está haciendo cada hilo (para ver dónde se atasca).
+  if [ -n "${PILAS:-}" ] && kill -0 $P 2>/dev/null; then sample "$(pgrep -nx "${1##*.}")" 2 -file "$PILAS" >/dev/null 2>&1 || true; fi
   local T; T=$(mktemp -d)
   xcrun simctl io "$SIM" screenshot --type=bmp "$T/1.bmp" >/dev/null 2>&1 || true
   xcrun simctl io "$SIM" screenshot --type=bmp "$T/2.bmp" >/dev/null 2>&1 || true
