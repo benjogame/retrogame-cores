@@ -15,9 +15,15 @@ hacer_app() { # hacer_app <fuente.m> <nombre> <carpeta Frameworks>
 P
   codesign -f -s - "$APP"
 }
+# Crea un iPad del sistema más nuevo instalado; el tipo sale de los que ese sistema admite (mejor un iPad Air con chip M).
 arrancar_sim() {
-  RT=$(xcrun simctl list runtimes | grep -o 'com.apple.CoreSimulator.SimRuntime.iOS-[0-9-]*' | sort -V | tail -1)
-  DT=$(xcrun simctl list devicetypes | grep -o 'com.apple.CoreSimulator.SimDeviceType.iPad-Air[A-Za-z0-9.-]*' | tail -1)
+  read -r DT RT <<< "$(xcrun simctl list runtimes -j | python3 -c '
+import json, sys
+rts = [r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]]
+rt = max(rts, key=lambda r: [int(x) for x in r["version"].split(".")])
+ipads = [d["identifier"] for d in rt["supportedDeviceTypes"] if ".iPad-" in d["identifier"]]
+best = [d for d in ipads if "iPad-Air" in d and "-M" in d] or ipads
+print(best[0], rt["identifier"])')"
   echo "Simulador: $DT con $RT"
   SIM=$(xcrun simctl create prueba "$DT" "$RT"); xcrun simctl bootstatus "$SIM" -b >/dev/null
 }

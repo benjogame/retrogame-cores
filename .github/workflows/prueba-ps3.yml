@@ -5,7 +5,7 @@ name: Prueba PS3 (simulador)
 on:
   push:
     branches: ['claude/**', main]
-    paths: ['ci/prueba/comun.sh', 'ci/prueba/*ps3*', 'ci/prueba/PruebaPS3.m', '.github/workflows/prueba-ps3.yml']
+    paths: ['ci/prueba/*ps3*', 'ci/prueba/PruebaPS3.m', '.github/workflows/prueba-ps3.yml']
   workflow_dispatch:
 
 permissions:
