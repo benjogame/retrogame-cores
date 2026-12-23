@@ -45,7 +45,7 @@ static void evento(const char *n, const void *d, size_t len) {
 
     setenv("HAS_TXM", "0", 1);
     setenv("DUAL_MAPPED_JIT", "1", 1);
-    setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", capa.device.argumentBuffersSupport >= MTLArgumentBuffersTier2 ? "1" : "0", 1);
+    setenv("MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS", capa.device.argumentBuffersSupport >= MTLArgumentBuffersTier2 ? "1" : "0", 0); // se puede cambiar desde fuera
     abrir(@"libMoltenVK.dylib");
     abrir(@"BreakpointJIT.framework/BreakpointJIT");
     void *ayuda = abrir(@"RyujinxHelper.framework/RyujinxHelper");
