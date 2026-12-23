@@ -1,0 +1,107 @@
+# Prueba Vita3K (PS Vita) sin el iPad: el mismo código y parches que el emulador del iPad, con la memoria JIT
+# repartida como allí (doble mapeo, 384 MB), arrancando un programa libre hecho con vitasdk.
+# «linux» (ARM, GPU simulada) comprueba que el procesador y la imagen son correctos; «mac» (M1 virtual, MoltenVK) mide.
+name: Probar PS Vita
+
+on:
+  push:
+    branches: ['claude/project-thread-uz15q5']
+    paths: ['ci/patches/vita3k.*', 'ci/pruebas/vita/**', 'ci/bench/bench.cpp', 'ci/bench/medir-vita.sh', '.github/workflows/probar-vita.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MOLTENVK_VERSION: v1.4.2
+  CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+
+concurrency:
+  group: probar-vita-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  programa:
+    name: Programa de prueba
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar con vitasdk
+        run: |
+          docker run --rm -v "$PWD:/w" vitasdk/vitasdk:latest sh -ec '
+            cp -r /w/ci/pruebas/vita /tmp/p; cd /tmp/p
+            cmake -B b . -DCMAKE_BUILD_TYPE=Release; cmake --build b; cp b/*.vpk /w/'
+          ls -l *.vpk
+      - uses: actions/upload-artifact@v4
+        with: { name: vpk, path: '*.vpk', if-no-files-found: error }
+
+  medir:
+    name: Vita3K en ${{ matrix.so }}
+    needs: programa
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { so: linux, runner: ubuntu-24.04-arm, ext: so }
+          - { so: mac, runner: macos-15, ext: dylib }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ninja-build clang-20 lld libegl-dev libdbus-1-dev libssl-dev libcurl4-openssl-dev mesa-vulkan-drivers libvulkan1
+          else
+            brew install -q ninja
+          fi
+          echo "commit=$(python3 -c 'import json; print(next(c["commit"] for c in json.load(open("ci/cores.json")) if c["name"]=="vita3k"))')" >> "$GITHUB_ENV"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: vita3k-${{ matrix.so }}-${{ env.commit }}-${{ hashFiles('ci/patches/vita3k.*') }}-v1
+      - name: Compilar Vita3K
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          git clone -q --filter=blob:none https://github.com/RetroXR/vita3k-libretro.git src
+          git -C src checkout -q "$commit"
+          git -C src submodule update -q --init --recursive --depth 1
+          sh ci/patches/vita3k.sh src
+          if [ "$RUNNER_OS" = Linux ]; then
+            set -- -DCMAKE_C_COMPILER=clang-20 -DCMAKE_CXX_COMPILER=clang++-20 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_LINKER_TYPE=LLD -DCMAKE_SHARED_LINKER_FLAGS=-Wl,-Bsymbolic
+          else
+            set -- -DCMAKE_OSX_ARCHITECTURES=arm64
+          fi
+          cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_LIBRETRO=ON -DUSE_LTO=NEVER -DVITA3K_FORCE_CUSTOM_BOOST=ON "$@"
+          cmake --build build --target vita3k_libretro
+          mkdir -p out/include
+          cp build/lib/vita3k_libretro.${{ matrix.ext }} out/
+          cp src/vita3k/libretro/libretro.h src/vita3k/libretro/libretro_vulkan.h out/include/
+          cp -R src/external/VulkanMemoryAllocator-Hpp/Vulkan-Headers/include/* out/include/
+      - uses: actions/download-artifact@v4
+        with: { name: vpk, path: vpk }
+      - name: Medir
+        run: |
+          VK=libvulkan.so.1; N=600
+          if [ "$RUNNER_OS" = macOS ]; then
+            curl -fsSL "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar" -o mvk.tar
+            mkdir -p mvk && tar -xf mvk.tar -C mvk
+            cp "$(find mvk -name libMoltenVK.dylib | head -1)" libMoltenVK.dylib
+            VK=./libMoltenVK.dylib; N=2400
+          fi
+          clang++ -std=c++17 -O2 -Iout/include ci/bench/bench.cpp -o bench -ldl
+          set -o pipefail
+          sh ci/bench/medir-vita.sh out/vita3k_libretro.${{ matrix.ext }} "$VK" vpk/Prueba-PSVita.vpk shots $N | tee medida.txt
+      - name: Informe de cierre
+        if: failure() && runner.os == 'macOS'
+        run: sleep 8; head -c 12000 ~/Library/Logs/DiagnosticReports/bench*.ips || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: medida-vita-${{ matrix.so }}
+          path: |
+            shots
+            medida.txt

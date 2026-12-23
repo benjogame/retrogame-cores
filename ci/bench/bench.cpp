@@ -3,7 +3,7 @@
 //
 //   bench <núcleo> <juego> [--vulkan <libMoltenVK/libvulkan>] [--no-jit] [--frames N] [--window N]
 //         [--set clave=valor]... [--shot fotograma:archivo.ppm]... [--touch desde:hasta:x:y] [--stick desde:hasta:x:y]
-//         [--system carpeta] [--quiet]
+//         [--system carpeta] [--jit-pool MB] [--quiet]
 //
 // x, y del toque: -32767…32767 sobre la imagen completa. La memoria JIT se entrega como en el iPad:
 // doble mapeo (RX para ejecutar, RW para escribir) con RETRO_ENVIRONMENT_EXEC_MEM_ALLOC.
@@ -39,7 +39,7 @@ static std::vector<Touch> g_touch, g_stick;
 static std::string g_system = "/tmp/bench-system", g_vk_path;
 static bool g_jit = true, g_quiet = false, g_has_frame = false;
 static int g_frame = 0;
-static size_t g_jit_bytes = 0;
+static size_t g_jit_bytes = 0, g_jit_limit = 0;  // g_jit_limit: bolsa de memoria JIT, como los 384 MB del iPad (0 = sin límite)
 static unsigned g_w = 0, g_h = 0;
 static uint64_t g_presented = 0;
 static retro_hw_render_callback g_hw{};
@@ -56,6 +56,7 @@ static std::mutex g_block_lock;
 
 static bool exec_alloc(size_t size, void** rx, void** rw) {
     size = (size + 16383) & ~size_t(16383);
+    if (g_jit_limit && g_jit_bytes + size > g_jit_limit) return false;
 #ifdef __APPLE__
     void* w = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
     if (w == MAP_FAILED) return false;
@@ -340,6 +341,7 @@ int main(int argc, char** argv) {
         else if (a == "--vulkan") { g_vk_path = v; i++; }
         else if (a == "--frames") { frames = atoi(v.c_str()); i++; }
         else if (a == "--window") { window = atoi(v.c_str()); i++; }
+        else if (a == "--jit-pool") { g_jit_limit = size_t(atoi(v.c_str())) << 20; i++; }
         else if (a == "--system") { g_system = v; i++; }
         else if (a == "--set") { auto e = v.find('='); g_opts[v.substr(0, e)] = v.substr(e + 1); i++; }
         else if (a == "--shot") { auto e = v.find(':'); g_shots[atoi(v.c_str())] = v.substr(e + 1); i++; }

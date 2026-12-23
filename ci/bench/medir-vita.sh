@@ -1,0 +1,13 @@
+#!/bin/sh
+# medir-vita.sh <núcleo> <libMoltenVK|libvulkan> <programa.vpk> <carpeta de capturas> [fotogramas]
+# La memoria JIT está limitada a 384 MB, como en el iPad.
+CORE=$1; VK=$2; VPK=$3; OUT=$4; N=${5:-1800}
+mkdir -p "$OUT"
+./bench "$CORE" "$VPK" --frames "$N" --window 300 --system "$OUT/sys" --vulkan "$VK" --jit-pool 384 \
+  --shot "$((N / 2)):$OUT/tocando.ppm" --shot "$((N - 60)):$OUT/final.ppm" \
+  --touch "$((N / 2 - 60)):$((N / 2 + 10)):-10000:8000" --stick "$((N / 2 - 60)):$((N / 2 + 10)):32767:0" 2>"$OUT/registro.txt"
+R=$?
+grep -a "RGVITA\|\[VITA\]" "$OUT/registro.txt" | tail -40
+if [ $R -ne 0 ]; then echo "FALLO ($R)"; tail -60 "$OUT/registro.txt"; fi
+rm -rf "$OUT/sys"
+exit $R
