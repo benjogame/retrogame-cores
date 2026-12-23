@@ -13,7 +13,12 @@ permissions:
 
 jobs:
   prueba:
-    runs-on: macos-26
+    # A menudo no hay Macs libres de un tipo: se piden los dos y basta con que salga uno.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-15]
+    runs-on: ${{ matrix.mac }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
@@ -29,4 +34,4 @@ jobs:
           bash ci/prueba/probar-ps3.sh "$PWD/ps3" "$PWD/resultado"
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: resultado-ps3, path: resultado }
+        with: { name: "resultado-ps3-${{ matrix.mac }}", path: resultado }
