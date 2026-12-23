@@ -2,13 +2,14 @@
 # Todo el código de los emuladores es libre; aquí solo están las recetas y los parches de retroGame.
 # 1) «plan» (Linux): mira qué emuladores de ci/cores.json ya están compilados (adjuntos de la versión «emuladores»).
 # 2) «cores» (Mac): compila solo los que faltan y los sube como adjuntos.
-# 3) «manifiesto»: publica manifest.json con la lista vigente; la app la usa para descargar los emuladores.
+# 3) «manifiesto»: publica manifest.json con la lista vigente; la app la usa para descargar los emuladores
+#    (las ramas de prueba publican manifest-<rama>.json).
 name: Compilar emuladores
 
 on:
   push:
     branches: [main, 'claude/**']
-    paths: ['ci/**', '.github/workflows/**']
+    paths: ['ci/**', '.github/workflows/cores.yml', '!ci/bench/**']
   workflow_dispatch:
 
 permissions:
@@ -134,4 +135,11 @@ jobs:
               print(("listo   " if k in ok else "FALTA   ") + k, file=sys.stderr)
           json.dump({"cores": ok}, open("manifest.json", "w"), indent=1)
           '
+          # La app descarga manifest.json: solo lo publican main y la rama de la app. Las ramas de prueba
+          # de cada consola dejan el suyo aparte (manifest-<rama>.json) para no colarse en el build del iPad.
+          case "$GITHUB_REF_NAME" in
+            main|claude/project-thread-288b9j) ;;
+            *) M="manifest-$(echo "$GITHUB_REF_NAME" | tr '/' '-').json"; cp manifest.json "$M"
+               gh release upload emuladores "$M" --clobber -R "$GITHUB_REPOSITORY"; exit 0 ;;
+          esac
           gh release upload emuladores manifest.json --clobber -R "$GITHUB_REPOSITORY"
