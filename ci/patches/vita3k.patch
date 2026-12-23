@@ -1,0 +1,831 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index f6c5de4b..df1efe75 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -19,7 +19,11 @@ include("external/dynarmic/CMakeModules/DetectArchitecture.cmake")
+ set(CMAKE_CXX_STANDARD 23)
+ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ set(CMAKE_CXX_EXTENSIONS OFF)
+-set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3)
++if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++	set(IOS 1)
++else()
++	set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3)
++endif()
+ 
+ # workaround for SDL due to cmake bug
+ # https://github.com/libsdl-org/SDL/issues/6454
+diff --git a/external/CMakeLists.txt b/external/CMakeLists.txt
+index eda7feca..3df23c31 100644
+--- a/external/CMakeLists.txt
++++ b/external/CMakeLists.txt
+@@ -36,6 +36,10 @@ set(CMAKE_FOLDER externals)
+ option(BUILD_SHARED_LIBS "Build shared library" OFF)
+ option(CAPSTONE_ARCHITECTURE_DEFAULT "Whether architectures are enabled by default" OFF)
+ option(CAPSTONE_ARM_SUPPORT "ARM support" ON)
++if(APPLE)
++	# only the architecture being built
++	set(CAPSTONE_BUILD_MACOS_THIN ON CACHE BOOL "" FORCE)
++endif()
+ add_subdirectory(capstone EXCLUDE_FROM_ALL)
+ 
+ add_library(dirent INTERFACE)
+@@ -92,6 +96,11 @@ if(BUILD_LIBRETRO)
+ 	set(SDL_WAYLAND OFF CACHE BOOL "" FORCE)
+ 	set(SDL_UNIX_CONSOLE_BUILD ON CACHE BOOL "" FORCE)
+ endif()
++if(IOS)
++	set(SDL_SHARED OFF CACHE BOOL "" FORCE)
++	set(SDL_STATIC ON CACHE BOOL "" FORCE)
++	set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
++endif()
+ if(NOT VITA3K_USE_SYSTEM_SDL)
+ 	add_subdirectory(sdl)
+ endif()
+@@ -138,6 +147,10 @@ endif()
+ set(DYNARMIC_TESTS OFF CACHE BOOL "")
+ set(DYNARMIC_NO_BUNDLED_FMT ON CACHE BOOL "")
+ set(DYNARMIC_FRONTENDS "A32" CACHE STRING "")
++if(APPLE)
++	# the same fault handler on iOS, where it is the only one there is, and on macOS, where it is tested
++	set(DYNARMIC_POSIX_HANDLER ON)
++endif()
+ add_subdirectory(dynarmic)
+ 
+ if(MSVC)
+@@ -293,6 +306,13 @@ if(ANDROID)
+ 	set(USE_STATIC_ANDROID_FFMPEG ON)
+ endif()
+ add_subdirectory(ffmpeg)
++if(IOS)
++	# ffmpeg-core links the macOS frameworks on every Apple platform
++	get_target_property(FFMPEG_IOS_LINK_LIBS ffmpeg INTERFACE_LINK_LIBRARIES)
++	list(REMOVE_ITEM FFMPEG_IOS_LINK_LIBS "-framework AudioUnit" "-framework CoreServices")
++	list(APPEND FFMPEG_IOS_LINK_LIBS "-framework AVFoundation")
++	set_target_properties(ffmpeg PROPERTIES INTERFACE_LINK_LIBRARIES "${FFMPEG_IOS_LINK_LIBS}")
++endif()
+ if(MINGW)
+ 	# libavutil needs bcrypt; Boost.Filesystem used to pull it in
+ 	target_link_libraries(ffmpeg INTERFACE bcrypt)
+@@ -409,7 +429,7 @@ if(MSVC AND BUILD_LIBRETRO)
+ 	set(OpenSSL_DIR "${VITA3K_OPENSSL_INSTALL_DIR}/lib/cmake/OpenSSL" CACHE PATH "Path to OpenSSL CMake config" FORCE)
+ endif()
+ 
+-if(APPLE OR NOT FORCE_BUILD_OPENSSL_MAC)
++if((APPLE OR NOT FORCE_BUILD_OPENSSL_MAC) AND NOT IOS)
+ 	execute_process(
+ 		COMMAND brew --prefix openssl
+ 		RESULT_VARIABLE BREW_RESULT
+@@ -422,7 +442,7 @@ if(APPLE OR NOT FORCE_BUILD_OPENSSL_MAC)
+ 	endif()
+ endif()
+ 
+-if(NOT FORCE_BUILD_OPENSSL_MAC)
++if(NOT FORCE_BUILD_OPENSSL_MAC AND NOT IOS)
+ 	find_package(OpenSSL QUIET)
+ endif()
+ 
+@@ -463,7 +483,18 @@ if(NOT OPENSSL_FOUND OR FORCE_BUILD_OPENSSL_MAC)
+ 
+ 		if (NOT EXISTS "${CMAKE_BINARY_DIR}/external/openssl/libssl.a" OR NOT EXISTS "${CMAKE_BINARY_DIR}/external/openssl/libcrypto.a")
+ 			message(STATUS "Building OpenSSL@4...")
+-			if (ARCHITECTURE STREQUAL "x86_64" OR ARCHITECTURE STREQUAL "arm64")
++			if(IOS)
++				if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
++					set(OPENSSL_IOS_TARGET iossimulator-arm64-xcrun)
++					set(OPENSSL_IOS_MIN -mios-simulator-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
++				else()
++					set(OPENSSL_IOS_TARGET ios64-xcrun)
++					set(OPENSSL_IOS_MIN -mios-version-min=${CMAKE_OSX_DEPLOYMENT_TARGET})
++				endif()
++				execute_process(COMMAND perl Configure ${OPENSSL_IOS_TARGET} no-shared no-tests no-apps no-docs ${OPENSSL_IOS_MIN}
++					WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/external/openssl" COMMAND_ERROR_IS_FATAL ANY)
++				execute_process(COMMAND make -j${CPU_COUNT} build_libs WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/external/openssl" OUTPUT_QUIET COMMAND_ERROR_IS_FATAL ANY)
++			elseif (ARCHITECTURE STREQUAL "x86_64" OR ARCHITECTURE STREQUAL "arm64")
+ 				execute_process(COMMAND perl Configure darwin64-${ARCHITECTURE} -mmacosx-version-min=11 WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/external/openssl")
+ 				execute_process(COMMAND make -j${CPU_COUNT} WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/external/openssl" OUTPUT_QUIET)
+ 			else()
+@@ -485,6 +516,12 @@ if(NOT OPENSSL_FOUND OR FORCE_BUILD_OPENSSL_MAC)
+ 		set(OPENSSL_ROOT_DIR "${CMAKE_BINARY_DIR}/external/openssl")
+ 		set(OPENSSL_USE_STATIC_LIBS TRUE)
+ 	endif()
++	if(IOS)
++		# outside the SDK, where the iOS toolchain does not look
++		set(OPENSSL_INCLUDE_DIR "${OPENSSL_ROOT_DIR}/include" CACHE PATH "" FORCE)
++		set(OPENSSL_SSL_LIBRARY "${OPENSSL_ROOT_DIR}/libssl.a" CACHE FILEPATH "" FORCE)
++		set(OPENSSL_CRYPTO_LIBRARY "${OPENSSL_ROOT_DIR}/libcrypto.a" CACHE FILEPATH "" FORCE)
++	endif()
+ 	find_package(OpenSSL REQUIRED)
+ endif()
+ 
+@@ -499,7 +536,9 @@ target_link_libraries(crypto INTERFACE OpenSSL::Crypto)
+ # Must be after openssl
+ add_subdirectory(psvpfstools)
+ 
+-find_package(CURL QUIET)
++if(NOT IOS)
++	find_package(CURL QUIET)
++endif()
+ if(NOT CURL_FOUND)
+ 	message("System curl not found, compiling curl from source")
+ 	include(FetchContent)
+@@ -601,7 +640,7 @@ endif()
+ # Use XDG desktop portals on Linux
+ set(NFD_PORTAL ON)
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT IOS)
+ 	# nativefiledialog-extended
+ 	add_subdirectory(nativefiledialog-extended)
+ 
+diff --git a/tools/gen-modules/CMakeLists.txt b/tools/gen-modules/CMakeLists.txt
+index cb1481f2..e7b917db 100644
+--- a/tools/gen-modules/CMakeLists.txt
++++ b/tools/gen-modules/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT IOS)
+     add_executable(gen-modules gen-modules.cpp)
+     target_link_libraries(gen-modules PRIVATE yaml-cpp)
+ endif()
+diff --git a/vita3k/cheat/CMakeLists.txt b/vita3k/cheat/CMakeLists.txt
+index 8ae86e40..2af13474 100644
+--- a/vita3k/cheat/CMakeLists.txt
++++ b/vita3k/cheat/CMakeLists.txt
+@@ -13,7 +13,7 @@ add_library(
+ target_include_directories(cheat PUBLIC include)
+ target_link_libraries(cheat PUBLIC mem util)
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT IOS)
+ 	add_executable(
+ 		cheat-tests
+ 		tests/cheat_tests.cpp
+diff --git a/vita3k/cpu/CMakeLists.txt b/vita3k/cpu/CMakeLists.txt
+index 3687a52d..1f70a099 100644
+--- a/vita3k/cpu/CMakeLists.txt
++++ b/vita3k/cpu/CMakeLists.txt
+@@ -23,3 +23,7 @@ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCE_LIST})
+ target_include_directories(cpu PUBLIC include)
+ target_link_libraries(cpu PUBLIC mem util)
+ target_link_libraries(cpu PRIVATE dynarmic capstone merry::mcl)
++# its memory hooks; there only with dynarmic's arm64 backend
++if(TARGET merry::oaknut)
++	target_link_libraries(cpu PRIVATE merry::oaknut)
++endif()
+diff --git a/vita3k/cpu/include/cpu/impl/dynarmic_cpu.h b/vita3k/cpu/include/cpu/impl/dynarmic_cpu.h
+index 1822d2ef..a026dae6 100644
+--- a/vita3k/cpu/include/cpu/impl/dynarmic_cpu.h
++++ b/vita3k/cpu/include/cpu/impl/dynarmic_cpu.h
+@@ -21,7 +21,9 @@
+ 
+ #include <cpu/state.h>
+ 
++#include <cstddef>
+ #include <memory>
++#include <mutex>
+ 
+ class ArmDynarmicCallback;
+ class ArmDynarmicCP15;
+@@ -37,6 +39,17 @@ class DynarmicCPU : public CPUState {
+     bool log_code = false;
+     bool cpu_opt;
+ 
++#ifdef __aarch64__
++    // A thread starts with a small code cache and moves to a bigger one when it fills it: on iOS all
++    // of them share the little JIT memory there is (from Tsubomi and Hinoki)
++    std::size_t code_cache_size = 0;
++    bool promotion_ended = false;
++    // request_stop() may come from another thread while the JIT is replaced
++    std::mutex jit_swap_mutex;
++    bool stop_pending = false;
++    void promote_code_cache();
++#endif
++
+     std::unique_ptr<Dynarmic::A32::Jit> make_jit();
+ 
+ public:
+diff --git a/vita3k/cpu/include/cpu/state.h b/vita3k/cpu/include/cpu/state.h
+index 3173480e..e7a813dc 100644
+--- a/vita3k/cpu/include/cpu/state.h
++++ b/vita3k/cpu/include/cpu/state.h
+@@ -144,6 +144,13 @@ private:
+     const Address addr;
+ };
+ 
++#ifdef __aarch64__
++// The JIT memory the frontend gives: mapped twice, the pointer returned executes and *rw writes
++using JitAllocFunction = void *(*)(std::size_t size, void **rw);
++using JitFreeFunction = void (*)(void *rx);
++void set_jit_memory_provider(JitAllocFunction alloc, JitFreeFunction free);
++#endif
++
+ CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem);
+ 
+ // The CPU state running on this host thread, for signal handlers
+diff --git a/vita3k/cpu/src/cpu.cpp b/vita3k/cpu/src/cpu.cpp
+index a8b473a9..dd054cc0 100644
+--- a/vita3k/cpu/src/cpu.cpp
++++ b/vita3k/cpu/src/cpu.cpp
+@@ -19,11 +19,13 @@
+ #include <cpu/impl/dynarmic_cpu.h>
+ #include <cpu/state.h>
+ #include <mem/ptr.h>
++#include <util/log.h>
+ #include <util/types.h>
+ 
+ #include <algorithm>
+ #include <bit>
+ #include <memory>
++#include <new>
+ #include <string>
+ 
+ CPUState::CPUState(MemState &mem, SceUID thread_id, std::size_t processor_id)
+@@ -32,7 +34,13 @@ CPUState::CPUState(MemState &mem, SceUID thread_id, std::size_t processor_id)
+     , processor_id(processor_id) {}
+ 
+ CPUStatePtr init_cpu(bool cpu_opt, SceUID thread_id, std::size_t processor_id, MemState &mem) {
+-    CPUStatePtr cpu = std::make_unique<DynarmicCPU>(mem, thread_id, processor_id, cpu_opt);
++    CPUStatePtr cpu;
++    try {
++        cpu = std::make_unique<DynarmicCPU>(mem, thread_id, processor_id, cpu_opt);
++    } catch (const std::bad_alloc &) {
++        LOG_CRITICAL("No JIT memory left for another guest thread");
++        return nullptr;
++    }
+     if (!init(cpu->disasm))
+         return nullptr;
+     return cpu;
+diff --git a/vita3k/cpu/src/dynarmic_cpu.cpp b/vita3k/cpu/src/dynarmic_cpu.cpp
+index aed4edaa..795b1f68 100644
+--- a/vita3k/cpu/src/dynarmic_cpu.cpp
++++ b/vita3k/cpu/src/dynarmic_cpu.cpp
+@@ -27,6 +27,14 @@
+ #include <dynarmic/interface/A32/coprocessor.h>
+ #include <dynarmic/interface/exclusive_monitor.h>
+ 
++#ifdef __aarch64__
++#include <dynarmic/interface/fault_resolver.h>
++#include <mem/functions.h>
++#include <oaknut/code_block.hpp>
++
++#include <new>
++#endif
++
+ #include <bit>
+ #include <memory>
+ #include <optional>
+@@ -283,6 +291,37 @@ public:
+ 
+ static Dynarmic::ExclusiveMonitor shared_monitor(MAX_CORE_COUNT);
+ 
++#ifdef __aarch64__
++// Dynarmic emits a block with at least 1 MiB free. Most threads compile well under 4 MiB; about one per
++// game fills 16 MiB (sizes from Hinoki's logs).
++static constexpr std::size_t CODE_CACHE_STEPS[] = { MiB(4), MiB(16), MiB(48) };
++static constexpr std::size_t CODE_CACHE_LAST_RESORT = MiB(2);
++// Memory kept for threads still to come when one asks for a bigger cache
++static constexpr std::size_t CODE_CACHE_RESERVE = MiB(96);
++
++static JitAllocFunction jit_alloc = nullptr;
++static JitFreeFunction jit_free = nullptr;
++
++void set_jit_memory_provider(JitAllocFunction alloc, JitFreeFunction free) {
++    jit_alloc = alloc;
++    jit_free = free;
++    oaknut::exec_alloc_hook = alloc;
++    oaknut::exec_free_hook = free;
++}
++
++// Whether a cache of this size leaves room for the threads to come
++static bool code_cache_fits(std::size_t size) {
++    if (!jit_alloc)
++        return true;
++    void *rw = nullptr;
++    void *const rx = jit_alloc(size + CODE_CACHE_RESERVE, &rw);
++    if (!rx)
++        return false;
++    jit_free(rx);
++    return true;
++}
++#endif
++
+ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
+     Dynarmic::A32::UserConfig config{};
+     config.arch_version = Dynarmic::A32::ArchVersion::v7;
+@@ -300,6 +339,27 @@ std::unique_ptr<Dynarmic::A32::Jit> DynarmicCPU::make_jit() {
+     config.optimizations = cpu_opt ? Dynarmic::all_safe_optimizations : Dynarmic::no_optimizations;
+     config.enable_cycle_counting = false;
+ 
++#ifdef __aarch64__
++    // A bad access in the code of the JIT: a page protected to see changes is unprotected and the access
++    // runs again; memory the game never allocated goes to the memory callbacks (from Hinoki)
++    Dynarmic::SetFaultResolver([](void *address, bool write) {
++        switch (classify_jit_fault(address, write)) {
++        case JitFault::Retry: return Dynarmic::FaultAction::Retry;
++        case JitFault::UseCallbacks: return Dynarmic::FaultAction::UseCallbacks;
++        default: return Dynarmic::FaultAction::PassOn;
++        }
++    });
++    if (code_cache_size == 0)
++        code_cache_size = CODE_CACHE_STEPS[0];
++    config.code_cache_size = code_cache_size;
++    try {
++        return std::make_unique<Dynarmic::A32::Jit>(config);
++    } catch (const std::bad_alloc &) {
++        LOG_WARN("No JIT memory for a code cache of {} MiB", code_cache_size / MiB(1));
++        code_cache_size = config.code_cache_size = CODE_CACHE_LAST_RESORT;
++        promotion_ended = true;
++    }
++#endif
+     return std::make_unique<Dynarmic::A32::Jit>(config);
+ }
+ 
+@@ -316,6 +376,10 @@ DynarmicCPU::~DynarmicCPU() = default;
+ GuestExit DynarmicCPU::run(RunMode mode) {
+     const bool step = mode == RunMode::single_step;
+     Dynarmic::HaltReason reason;
++#ifdef __aarch64__
++    if (!promotion_ended && jit->CodeCacheFullClears() > 0)
++        promote_code_cache();
++#endif
+     if (step) {
+         reason = jit->Step();
+     } else {
+@@ -324,6 +388,12 @@ GuestExit DynarmicCPU::run(RunMode mode) {
+             reason = jit->Run();
+         } while (reason == Dynarmic::HaltReason::Step || reason == Dynarmic::HaltReason::CacheInvalidation);
+     }
++#ifdef __aarch64__
++    if (Dynarmic::Has(reason, HALT_STOP)) {
++        const std::lock_guard<std::mutex> lock(jit_swap_mutex);
++        stop_pending = false;
++    }
++#endif
+     // The NID is the word after the SVC. A stepped SVC reports the debugger stop with it.
+     if (Dynarmic::Has(reason, HALT_IMPORT))
+         return { GuestExit::Kind::import, *Ptr<uint32_t>(get_pc() + arm::ARM_INSTRUCTION_SIZE).get(mem), step };
+@@ -337,6 +407,45 @@ GuestExit DynarmicCPU::run(RunMode mode) {
+     return { GuestExit::Kind::stopped, 0, Dynarmic::Has(reason, Dynarmic::HaltReason::Step | HALT_BREAKPOINT) };
+ }
+ 
++#ifdef __aarch64__
++// This thread filled its code cache, which was wiped to go on: it moves to a bigger one, with the same
++// registers, between two runs
++void DynarmicCPU::promote_code_cache() {
++    std::size_t next_size = 0;
++    for (const std::size_t size : CODE_CACHE_STEPS) {
++        if (size > code_cache_size) {
++            next_size = size;
++            break;
++        }
++    }
++    if (next_size == 0 || !code_cache_fits(next_size)) {
++        promotion_ended = true;
++        return;
++    }
++
++    const std::size_t old_size = code_cache_size;
++    code_cache_size = next_size;
++    std::unique_ptr<Dynarmic::A32::Jit> bigger = make_jit();
++    if (code_cache_size < next_size) {
++        // another thread took the memory meanwhile
++        code_cache_size = old_size;
++        return;
++    }
++    bigger->Regs() = jit->Regs();
++    bigger->ExtRegs() = jit->ExtRegs();
++    bigger->SetCpsr(jit->Cpsr());
++    bigger->SetFpscr(jit->Fpscr());
++    {
++        const std::lock_guard<std::mutex> lock(jit_swap_mutex);
++        jit.swap(bigger);
++        // a stop asked of the old JIT after its last run
++        if (stop_pending)
++            jit->HaltExecution(HALT_STOP);
++    }
++    LOG_INFO("Thread {} filled its code cache of {} MiB: it has {} MiB now", thread_id, old_size / MiB(1), code_cache_size / MiB(1));
++}
++#endif
++
+ void DynarmicCPU::clear_exclusive() {
+     shared_monitor.ClearProcessor(processor_id);
+ }
+@@ -362,6 +471,10 @@ bool DynarmicCPU::get_log_mem() {
+ }
+ 
+ void DynarmicCPU::request_stop() {
++#ifdef __aarch64__
++    const std::lock_guard<std::mutex> lock(jit_swap_mutex);
++    stop_pending = true;
++#endif
+     jit->HaltExecution(HALT_STOP);
+ }
+ 
+@@ -432,5 +545,8 @@ void DynarmicCPU::set_float_reg(uint8_t idx, float val) {
+ }
+ 
+ void DynarmicCPU::invalidate_jit_cache(Address start, size_t length) {
++#ifdef __aarch64__
++    const std::lock_guard<std::mutex> lock(jit_swap_mutex);
++#endif
+     jit->InvalidateCacheRange(start, length);
+ }
+diff --git a/vita3k/libretro/libretro_vita3k.cpp b/vita3k/libretro/libretro_vita3k.cpp
+index 331a35c0..42a70268 100644
+--- a/vita3k/libretro/libretro_vita3k.cpp
++++ b/vita3k/libretro/libretro_vita3k.cpp
+@@ -34,6 +34,7 @@
+ #include <config/functions.h>
+ #include <config/state.h>
+ #include <config/version.h>
++#include <cpu/state.h>
+ #include <fmt/format.h>
+ #include <display/functions.h>
+ #include <display/state.h>
+@@ -69,6 +70,10 @@
+ 
+ #include <SDL3/SDL_hints.h>
+ 
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#endif
++
+ #include <miniz.h>
+ 
+ #include <algorithm>
+@@ -870,6 +875,57 @@ static void lr_remove_vectored_exception_handler() {
+ }
+ #endif
+ 
++#ifdef __aarch64__
++// The JIT memory comes from the frontend: on iOS only it can get any. As in a recent libretro.h.
++struct ExecMemAlloc {
++    unsigned version;
++    size_t size;
++    unsigned mode;
++    void *rx;
++    void *rw;
++};
++struct ExecMemFree {
++    void *rx;
++};
++static constexpr unsigned ENVIRONMENT_EXEC_MEM_ALLOC = 83;
++static constexpr unsigned ENVIRONMENT_EXEC_MEM_FREE = 84;
++static constexpr unsigned EXEC_MEM_DUAL_MAP = 4;
++
++static void *host_exec_alloc(size_t size, void **rw) {
++    ExecMemAlloc request{ 1, size, 0, nullptr, nullptr };
++    if (!libretro.environ_cb(ENVIRONMENT_EXEC_MEM_ALLOC, &request) || request.mode != EXEC_MEM_DUAL_MAP || !request.rx || !request.rw)
++        return nullptr;
++    *rw = request.rw;
++    return request.rx;
++}
++
++static void host_exec_free(void *rx) {
++    ExecMemFree request{ rx };
++    libretro.environ_cb(ENVIRONMENT_EXEC_MEM_FREE, &request);
++}
++
++// Whether games can run: with the frontend's memory or, where the system allows it, dynarmic's own
++static bool libretro_init_jit() {
++    bool capable = false;
++    if (libretro.environ_cb(RETRO_ENVIRONMENT_GET_JIT_CAPABLE, &capable) && capable) {
++        void *rw = nullptr;
++        if (void *const rx = host_exec_alloc(MiB(64), &rw)) {
++            host_exec_free(rx);
++            set_jit_memory_provider(host_exec_alloc, host_exec_free);
++            lr_log(RETRO_LOG_INFO, "[VITA] JIT with the frontend's memory\n");
++            return true;
++        }
++    }
++    set_jit_memory_provider(nullptr, nullptr);
++#if TARGET_OS_IPHONE
++    lr_log(RETRO_LOG_ERROR, "[VITA] No JIT memory: a Vita game cannot run without it\n");
++    return false;
++#else
++    return true;
++#endif
++}
++#endif
++
+ static void libretro_init_paths() {
+     const char *sys = nullptr;
+ 
+@@ -2827,6 +2883,13 @@ RETRO_API bool retro_load_game(const struct retro_game_info *game) {
+     lr_trace("retro_load_game.begin", "path=%s", game->path);
+     libretro.game_path = game->path;
+ 
++#ifdef __aarch64__
++    if (!libretro_init_jit()) {
++        lr_message("PS Vita: falta el JIT. Activa StikDebug y vuelve a abrir el juego.");
++        return false;
++    }
++#endif
++
+     enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_XRGB8888;
+     if (!libretro.environ_cb(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &fmt)) {
+         lr_log(RETRO_LOG_ERROR, "XRGB8888 pixel format not supported\n");
+diff --git a/vita3k/mem/CMakeLists.txt b/vita3k/mem/CMakeLists.txt
+index 684d82de..19b908d8 100644
+--- a/vita3k/mem/CMakeLists.txt
++++ b/vita3k/mem/CMakeLists.txt
+@@ -21,7 +21,7 @@ if(TRACY_ENABLE_ON_CORE_COMPONENTS)
+ 	target_link_libraries(mem PRIVATE tracy)
+ endif()
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT IOS)
+ 	add_executable(
+ 		mem-tests
+ 		tests/allocator_tests.cpp
+diff --git a/vita3k/mem/include/mem/functions.h b/vita3k/mem/include/mem/functions.h
+index 5baef1d8..7683a9cf 100644
+--- a/vita3k/mem/include/mem/functions.h
++++ b/vita3k/mem/include/mem/functions.h
+@@ -76,6 +76,13 @@ bool copy_to_guest(const MemState &state, Address dst, const void *src, uint32_t
+ // Gives the length of the copy, max when no terminator is in it, -1 at an unmapped page.
+ int strncpy_from_guest(const MemState &state, char *dst, Address src, uint32_t max);
+ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept;
++// What to do with a bad access made by the code of the JIT (from Hinoki)
++enum struct JitFault {
++    UseCallbacks, // memory the game never allocated: the memory callbacks answer
++    Retry, // a protected page, now unprotected
++    PassOn, // nothing to do with guest memory
++};
++JitFault classify_jit_fault(void *host_address, bool write) noexcept;
+ Block alloc_block(MemState &mem, uint32_t size, const char *name, Address start_addr = user_main_memory_start);
+ Address alloc_at(MemState &state, Address address, uint32_t size, const char *name);
+ Address try_alloc_at(MemState &state, Address address, uint32_t size, const char *name);
+diff --git a/vita3k/mem/src/mem.cpp b/vita3k/mem/src/mem.cpp
+index bd73e02a..9bb4dbbd 100644
+--- a/vita3k/mem/src/mem.cpp
++++ b/vita3k/mem/src/mem.cpp
+@@ -52,6 +52,7 @@ constexpr bool PAGE_NAME_TRACKING = true;
+ 
+ // TODO: support multiple handlers
+ static AccessViolationHandler access_violation_handler;
++static MemState *faulting_mem = nullptr;
+ static void register_access_violation_handler(const AccessViolationHandler &handler);
+ 
+ static Address alloc_inner(MemState &state, uint32_t start_page, uint32_t page_count, const char *name, const bool force);
+@@ -117,6 +118,7 @@ bool init(MemState &state, const bool use_page_table) {
+         return handle_access_violation(state, addr, write);
+     };
+     register_access_violation_handler(handler);
++    faulting_mem = &state;
+ 
+     const Address null_address = alloc_inner(state, 0, state.host_page_size / STANDARD_PAGE_SIZE, "null", true);
+     assert(null_address == 0);
+@@ -309,8 +311,11 @@ Address alloc_aligned(MemState &state, uint32_t size, const char *name, unsigned
+ }
+ 
+ static void align_to_page(MemState &state, Address &addr, Address &size) {
+-    const Address end = align(addr + size, STANDARD_PAGE_SIZE);
+-    addr = align_down(addr, STANDARD_PAGE_SIZE);
++    // Whole host pages (16 KiB on Apple silicon): two segments sharing one lost each other's protection,
++    // and stopped seeing changes (from Hinoki)
++    const Address page = std::max<Address>(STANDARD_PAGE_SIZE, static_cast<Address>(state.host_page_size));
++    const Address end = align(addr + size, page);
++    addr = align_down(addr, page);
+     size = end - addr;
+ }
+ 
+@@ -376,6 +381,22 @@ void protect_inner(MemState &state, Address addr, uint32_t size, const MemPerm p
+ #endif
+ }
+ 
++// Opens the host page of an address no segment covers, telling every segment that shares it, since they
++// lose their protection with it (from Hinoki). Called with protect_mutex held.
++static void release_host_page(MemState &state, Address vaddr, bool write) {
++    const Address page = std::max<Address>(STANDARD_PAGE_SIZE, static_cast<Address>(state.host_page_size));
++    const Address page_begin = align_down(vaddr, page);
++    // the tree is sorted by descending start
++    auto it = state.protect_tree.lower_bound(page_begin + (page - 1));
++    while (it != state.protect_tree.end() && it->first + it->second.size > page_begin) {
++        for (auto &[block_addr, block] : it->second.blocks)
++            block.callback(vaddr, write);
++        unprotect_inner(state, it->first, it->second.size);
++        it = state.protect_tree.erase(it);
++    }
++    unprotect_inner(state, page_begin, page);
++}
++
+ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcept {
+     const uintptr_t memory_addr = reinterpret_cast<uintptr_t>(state.memory.get());
+     const uintptr_t fault_addr = reinterpret_cast<uintptr_t>(addr);
+@@ -400,6 +421,15 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
+     }
+ 
+     if (!is_valid_addr(state, vaddr)) {
++#ifdef __APPLE__
++        // The emulator's own code reading memory the game never allocated ended the whole app: the page
++        // is given zeroed and the game goes on (from Hinoki)
++        if (fault_addr >= memory_addr && fault_addr < memory_addr + TOTAL_MEM_SIZE) {
++            release_host_page(state, vaddr, write);
++            LOG_WARN("The game {} unallocated memory at 0x{:X}: it has a zeroed page now", write ? "wrote to" : "read", vaddr);
++            return true;
++        }
++#endif
+         return false;
+     }
+     if (LOG_PROTECT) {
+@@ -414,20 +444,11 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
+     }
+ 
+     auto it = state.protect_tree.lower_bound(vaddr);
+-    if (it == state.protect_tree.end()) {
+-        // HACK: keep going
+-        unprotect_inner(state, align_down(vaddr, state.host_page_size), state.host_page_size);
+-        LOG_CRITICAL("Unhandled write protected region was valid. Address=0x{:X}", vaddr);
++    if (it == state.protect_tree.end() || vaddr < it->first || vaddr >= it->first + it->second.size) {
++        release_host_page(state, vaddr, write);
+         return true;
+     }
+-
+     ProtectSegmentInfo &info = it->second;
+-    if (vaddr < it->first || vaddr >= it->first + info.size) {
+-        // HACK: keep going
+-        unprotect_inner(state, align_down(vaddr, state.host_page_size), state.host_page_size);
+-        LOG_CRITICAL("Unhandled write protected region was valid. Address=0x{:X}", vaddr);
+-        return true;
+-    }
+ 
+     Address previous_beg = it->first;
+     for (auto &[block_addr, block] : info.blocks) {
+@@ -440,6 +461,20 @@ bool handle_access_violation(MemState &state, uint8_t *addr, bool write) noexcep
+     return true;
+ }
+ 
++JitFault classify_jit_fault(void *host_address, bool write) noexcept {
++    MemState *const state = faulting_mem;
++    if (!state || !state->memory)
++        return JitFault::PassOn;
++    const uintptr_t base = reinterpret_cast<uintptr_t>(state->memory.get());
++    const uintptr_t fault = reinterpret_cast<uintptr_t>(host_address);
++    if (!state->use_page_table && fault >= base && fault - base < TOTAL_MEM_SIZE) {
++        const Address vaddr = static_cast<Address>(fault - base);
++        if (vaddr < state->host_page_size || !is_valid_addr(*state, vaddr))
++            return JitFault::UseCallbacks;
++    }
++    return handle_access_violation(*state, static_cast<uint8_t *>(host_address), write) ? JitFault::Retry : JitFault::PassOn;
++}
++
+ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPerm perm, const ProtectCallback &callback) {
+     const std::lock_guard<std::mutex> lock(state.protect_mutex);
+     ProtectSegmentInfo protect(size, perm);
+@@ -459,7 +494,7 @@ bool add_protect(MemState &state, Address addr, const uint32_t size, const MemPe
+             --it;
+     }
+ 
+-    while (it != state.protect_tree.end() && it->first < addr + size) {
++    while (it != state.protect_tree.end() && it->first < addr + protect.size) {
+         const Address start = std::min(it->first, addr);
+         protect.size = std::max(it->first + it->second.size, addr + protect.size) - start;
+         addr = start;
+@@ -538,7 +573,7 @@ void remove_external_mapping(MemState &mem, uint8_t *addr_ptr, uint32_t size) {
+     {
+         const std::unique_lock<std::mutex> lock(mem.protect_mutex);
+         auto prot_it = mem.protect_tree.lower_bound(mapping.address);
+-        if (prot_it->first + prot_it->second.size <= mapping.address) {
++        if (prot_it != mem.protect_tree.end() && prot_it->first + prot_it->second.size <= mapping.address) {
+             if (prot_it == mem.protect_tree.begin())
+                 prot_it = mem.protect_tree.end();
+             else
+@@ -683,6 +718,7 @@ const char *mem_name(Address address, MemState &state) {
+ void deinit_mem(MemState &state) {
+     const std::lock_guard<std::mutex> gen_lock(state.generation_mutex);
+     unregister_access_violation_handler();
++    faulting_mem = nullptr;
+ 
+     {
+         const std::lock_guard<std::mutex> prot_lock(state.protect_mutex);
+diff --git a/vita3k/module/CMakeLists.txt b/vita3k/module/CMakeLists.txt
+index 095b5682..0bc5bbb7 100644
+--- a/vita3k/module/CMakeLists.txt
++++ b/vita3k/module/CMakeLists.txt
+@@ -11,7 +11,7 @@ if(TRACY_ENABLE_ON_CORE_COMPONENTS)
+ 	target_link_libraries(module PUBLIC tracy)
+ endif()
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT IOS)
+ 	add_executable(
+ 		module-tests
+ 		tests/arg_layout_tests.cpp
+diff --git a/vita3k/modules/CMakeLists.txt b/vita3k/modules/CMakeLists.txt
+index 74b3ef11..8c0998be 100644
+--- a/vita3k/modules/CMakeLists.txt
++++ b/vita3k/modules/CMakeLists.txt
+@@ -230,6 +230,6 @@ target_link_libraries(modules PRIVATE app audio camera cheat codec ctrl dialog l
+ target_link_libraries(modules PUBLIC module)
+ source_group(TREE ${CMAKE_CURRENT_SOURCE_DIR} FILES ${SOURCE_LIST})
+ 
+-if(APPLE)
++if(APPLE AND NOT IOS)
+     target_link_libraries(modules PUBLIC "-framework SystemConfiguration")
+ endif()
+diff --git a/vita3k/modules/SceNet/macos_net_helper.cpp b/vita3k/modules/SceNet/macos_net_helper.cpp
+index 8d7e3b7f..44e8cf61 100644
+--- a/vita3k/modules/SceNet/macos_net_helper.cpp
++++ b/vita3k/modules/SceNet/macos_net_helper.cpp
+@@ -17,7 +17,10 @@
+ 
+ #include "macos_net_helper.h"
+ 
++#include <TargetConditionals.h>
++#if !TARGET_OS_IPHONE
+ #include <SystemConfiguration/SystemConfiguration.h>
++#endif
+ #include <cstring>
+ #include <ifaddrs.h>
+ #include <net/if.h>
+@@ -30,6 +33,24 @@ bool is_physical_interface(const char *name) {
+ 
+ // Get the primary network interface name using SystemConfiguration
+ bool get_primary_interface_name(char *dest, size_t bufferSize) {
++#if TARGET_OS_IPHONE
++    // SCDynamicStore is macOS only. On iOS, Wi-Fi is en0, so use it when it is up.
++    struct ifaddrs *iflist = nullptr;
++    if (getifaddrs(&iflist) != 0)
++        return false;
++    bool found = false;
++    for (struct ifaddrs *cur = iflist; cur; cur = cur->ifa_next) {
++        if (cur->ifa_name && strcmp(cur->ifa_name, "en0") == 0 && (cur->ifa_flags & IFF_UP)) {
++            found = true;
++            break;
++        }
++    }
++    freeifaddrs(iflist);
++    if (!found || bufferSize < 4)
++        return false;
++    strncpy(dest, "en0", bufferSize);
++    return true;
++#else
+     bool success = false;
+     auto size = static_cast<CFIndex>(bufferSize);
+ 
+@@ -64,6 +85,7 @@ bool get_primary_interface_name(char *dest, size_t bufferSize) {
+ 
+     CFRelease(store);
+     return success;
++#endif
+ }
+ 
+ // Get MAC address from a physical interface
+diff --git a/vita3k/renderer/CMakeLists.txt b/vita3k/renderer/CMakeLists.txt
+index 3b7f40f1..7c90e3ab 100644
+--- a/vita3k/renderer/CMakeLists.txt
++++ b/vita3k/renderer/CMakeLists.txt
+@@ -63,7 +63,11 @@ endif()
+ 
+ if(APPLE)
+ 	target_sources(renderer PRIVATE src/vulkan/metal_layer.mm)
+-	target_link_libraries(renderer PRIVATE "-framework QuartzCore" "-framework Cocoa")
++	if(IOS)
++		target_link_libraries(renderer PRIVATE "-framework QuartzCore" "-framework UIKit")
++	else()
++		target_link_libraries(renderer PRIVATE "-framework QuartzCore" "-framework Cocoa")
++	endif()
+ endif()
+ 
+ if(X11_FOUND)
+diff --git a/vita3k/renderer/src/vulkan/metal_layer.mm b/vita3k/renderer/src/vulkan/metal_layer.mm
+index 21157a29..5aa9a58e 100644
+--- a/vita3k/renderer/src/vulkan/metal_layer.mm
++++ b/vita3k/renderer/src/vulkan/metal_layer.mm
+@@ -15,9 +15,20 @@
+ // with this program; if not, write to the Free Software Foundation, Inc.,
+ // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+ 
+-#import <Cocoa/Cocoa.h>
++#import <TargetConditionals.h>
+ #import <QuartzCore/CAMetalLayer.h>
+ 
++#if TARGET_OS_IPHONE
++#import <UIKit/UIKit.h>
++
++// On iOS the handle is a UIView whose backing layer is a CAMetalLayer
++extern "C" void *get_metal_layer_from_view(void *uiview) {
++    return (__bridge void *)((__bridge UIView *)uiview).layer;
++}
++#else
++#import <Cocoa/Cocoa.h>
++
+ extern "C" void *get_metal_layer_from_view(void *nsview) {
+     return (__bridge void *)((__bridge NSView *)nsview).layer;
+ }
++#endif
+diff --git a/vita3k/util/CMakeLists.txt b/vita3k/util/CMakeLists.txt
+index e55d7bec..7a1d21a1 100644
+--- a/vita3k/util/CMakeLists.txt
++++ b/vita3k/util/CMakeLists.txt
+@@ -25,7 +25,7 @@ if(ANDROID)
+ endif()
+ target_compile_definitions(util PRIVATE $<$<CONFIG:Debug,RelWithDebInfo>:TRACY_ENABLE>)
+ 
+-if(NOT ANDROID)
++if(NOT ANDROID AND NOT IOS)
+ 	add_executable(
+ 		util-tests
+ 		tests/intrusive_list_tests.cpp

@@ -1,0 +1,617 @@
+diff --git a/externals/oaknut/include/oaknut/code_block.hpp b/externals/oaknut/include/oaknut/code_block.hpp
+index bfa87d9..9840419 100644
+--- a/externals/oaknut/include/oaknut/code_block.hpp
++++ b/externals/oaknut/include/oaknut/code_block.hpp
+@@ -23,11 +23,25 @@
+ 
+ namespace oaknut {
+ 
++// retroGame: when set, the frontend provides the memory, mapped twice: the returned pointer executes
++// and *rw writes. Its permissions never change (iOS 26 does not allow it).
++inline void* (*exec_alloc_hook)(std::size_t size, void** rw) = nullptr;
++inline void (*exec_free_hook)(void* rx) = nullptr;
++
+ class CodeBlock {
+ public:
+     explicit CodeBlock(std::size_t size)
+         : m_size(size)
+     {
++        if (exec_alloc_hook) {
++            void* rw = nullptr;
++            m_memory = static_cast<std::uint32_t*>(exec_alloc_hook(size, &rw));
++            m_write_memory = static_cast<std::uint32_t*>(rw);
++            if (m_memory == nullptr || m_write_memory == nullptr)
++                throw std::bad_alloc{};
++            return;
++        }
++
+ #if defined(_WIN32)
+         m_memory = (std::uint32_t*)VirtualAlloc(nullptr, size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+ #elif defined(__APPLE__)
+@@ -52,6 +66,11 @@ public:
+     {
+         if (m_memory == nullptr)
+             return;
++        if (m_write_memory != nullptr) {
++            if (exec_free_hook)
++                exec_free_hook(m_memory);
++            return;
++        }
+ 
+ #if defined(_WIN32)
+         VirtualFree((void*)m_memory, 0, MEM_RELEASE);
+@@ -70,8 +89,22 @@ public:
+         return m_memory;
+     }
+ 
++    /// Where the code runs
++    std::uint32_t* xptr() const
++    {
++        return m_memory;
++    }
++
++    /// Where the code is written
++    std::uint32_t* wptr() const
++    {
++        return m_write_memory != nullptr ? m_write_memory : m_memory;
++    }
++
+     void protect()
+     {
++        if (m_write_memory != nullptr)
++            return;
+ #if defined(__APPLE__) && !TARGET_OS_IPHONE
+         pthread_jit_write_protect_np(1);
+ #elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
+@@ -81,6 +114,8 @@ public:
+ 
+     void unprotect()
+     {
++        if (m_write_memory != nullptr)
++            return;
+ #if defined(__APPLE__) && !TARGET_OS_IPHONE
+         pthread_jit_write_protect_np(0);
+ #elif defined(__APPLE__) || defined(__NetBSD__) || defined(__OpenBSD__)
+@@ -136,7 +171,8 @@ public:
+     }
+ 
+ protected:
+-    std::uint32_t* m_memory;
++    std::uint32_t* m_memory = nullptr;
++    std::uint32_t* m_write_memory = nullptr;
+     std::size_t m_size = 0;
+ };
+ 
+diff --git a/src/dynarmic/CMakeLists.txt b/src/dynarmic/CMakeLists.txt
+index 6f0813c..849a608 100644
+--- a/src/dynarmic/CMakeLists.txt
++++ b/src/dynarmic/CMakeLists.txt
+@@ -70,6 +70,7 @@ add_library(dynarmic
+     frontend/imm.cpp
+     frontend/imm.h
+     interface/exclusive_monitor.h
++    interface/fault_resolver.h
+     interface/optimization_flags.h
+     ir/acc_type.h
+     ir/basic_block.cpp
+@@ -444,6 +445,10 @@ endif()
+ 
+ if (WIN32)
+     target_sources(dynarmic PRIVATE backend/exception_handler_windows.cpp)
++elseif (APPLE AND (CMAKE_SYSTEM_NAME STREQUAL "iOS" OR DYNARMIC_POSIX_HANDLER))
++    # iOS has no mach_exc.defs to build the Mach exception server from, but delivers bad accesses as
++    # POSIX signals: without a handler fastmem is off and every guest load and store calls back
++    target_sources(dynarmic PRIVATE backend/exception_handler_posix.cpp)
+ elseif (APPLE)
+     find_path(MACH_EXC_DEFS_DIR "mach/mach_exc.defs")
+     if (NOT MACH_EXC_DEFS_DIR)
+diff --git a/src/dynarmic/backend/arm64/a32_interface.cpp b/src/dynarmic/backend/arm64/a32_interface.cpp
+index 6b38c41..70fa403 100644
+--- a/src/dynarmic/backend/arm64/a32_interface.cpp
++++ b/src/dynarmic/backend/arm64/a32_interface.cpp
+@@ -26,7 +26,14 @@ struct Jit::Impl final {
+             : jit_interface(jit_interface)
+             , conf(conf)
+             , current_address_space(conf)
+-            , core(conf) {}
++            , core(conf) {
++        // Vita3K iOS: a full cache is wiped once the run stops (see AddressSpace::Emit)
++        current_address_space.request_deferred_clear = [this] {
++            std::unique_lock lock{invalidation_mutex};
++            invalidate_entire_cache = true;
++            HaltExecution(HaltReason::CacheInvalidation);
++        };
++    }
+ 
+     HaltReason Run() {
+         ASSERT(!jit_interface->is_executing);
+@@ -60,6 +67,10 @@ struct Jit::Impl final {
+         return hr;
+     }
+ 
++    std::uint64_t CodeCacheFullClears() const {
++        return current_address_space.cache_full_clears;
++    }
++
+     void ClearCache() {
+         std::unique_lock lock{invalidation_mutex};
+         invalidate_entire_cache = true;
+@@ -168,6 +179,10 @@ Jit::Jit(UserConfig conf)
+ 
+ Jit::~Jit() = default;
+ 
++std::uint64_t Jit::CodeCacheFullClears() const {
++    return impl->CodeCacheFullClears();
++}
++
+ HaltReason Jit::Run() {
+     return impl->Run();
+ }
+diff --git a/src/dynarmic/backend/arm64/address_space.cpp b/src/dynarmic/backend/arm64/address_space.cpp
+index 2c7ae77..8b4605c 100644
+--- a/src/dynarmic/backend/arm64/address_space.cpp
++++ b/src/dynarmic/backend/arm64/address_space.cpp
+@@ -23,7 +23,7 @@ namespace Dynarmic::Backend::Arm64 {
+ AddressSpace::AddressSpace(size_t code_cache_size)
+         : code_cache_size(code_cache_size)
+         , mem(code_cache_size)
+-        , code(mem.ptr(), mem.ptr())
++        , code(mem.wptr(), mem.xptr())
+         , fastmem_manager(exception_handler) {
+     ASSERT_MSG(code_cache_size <= 128 * 1024 * 1024, "code_cache_size > 128 MiB not currently supported");
+ 
+@@ -90,6 +90,7 @@ void AddressSpace::InvalidateBasicBlocks(const tsl::robin_set<IR::LocationDescri
+ }
+ 
+ void AddressSpace::ClearCache() {
++    cache_clear_pending = false;
+     block_entries.clear();
+     reverse_block_entries.clear();
+     block_infos.clear();
+@@ -98,7 +99,7 @@ void AddressSpace::ClearCache() {
+ }
+ 
+ void AddressSpace::DumpDisassembly() const {
+-    for (u32* ptr = mem.ptr(); ptr < code.xptr<u32*>(); ptr++) {
++    for (u32* ptr = mem.xptr(); ptr < code.xptr<u32*>(); ptr++) {
+         std::printf("%s", Common::DisassembleAArch64(*ptr, mcl::bit_cast<u64>(ptr)).c_str());
+     }
+ }
+@@ -108,7 +109,21 @@ size_t AddressSpace::GetRemainingSize() {
+ }
+ 
+ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
+-    if (GetRemainingSize() < 1024 * 1024) {
++    // Vita3K iOS: a cache wiped in the middle of a run leaves the return stack buffer (on the host stack
++    // of that run) pointing into code that is then overwritten. When there's still room, emit this block
++    // and have the run stop at the next block boundary instead: the cache is wiped between runs, when no
++    // return stack buffer is live (each run starts with a fresh one). Only a cache with no room at all
++    // is wiped at once.
++    if (GetRemainingSize() < 1024 * 1024 && !cache_clear_pending) {
++        // counted so a thread that keeps filling its cache can move to a bigger one
++        cache_full_clears++;
++        if (request_deferred_clear && GetRemainingSize() >= 256 * 1024) {
++            cache_clear_pending = true;
++            request_deferred_clear();
++        } else {
++            ClearCache();
++        }
++    } else if (GetRemainingSize() < 64 * 1024) {
+         ClearCache();
+     }
+ 
+@@ -136,7 +151,7 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, target] : block_info.relocations) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.xptr()};
+         c.set_xptr(reinterpret_cast<u32*>(block_info.entry_point + ptr_offset));
+ 
+         switch (target) {
+@@ -276,7 +291,7 @@ void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr targe
+     using namespace oaknut::util;
+ 
+     for (auto [ptr_offset, type] : block_relocations_list) {
+-        CodeGenerator c{mem.ptr(), mem.ptr()};
++        CodeGenerator c{mem.wptr(), mem.xptr()};
+         c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
+ 
+         switch (type) {
+@@ -345,9 +360,9 @@ FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
+     }
+ 
+ fail:
+-    fmt::print("dynarmic: Segfault happened within JITted code at host_pc = {:016x}\n", host_pc);
+-    fmt::print("Segfault wasn't at a fastmem patch location!\n");
+-    ASSERT_FALSE("segfault");
++    // Not a fastmem access: call_pc 0 tells the POSIX handler to pass the fault on to the handler
++    // installed before it (the emulator's), which reports it, instead of aborting here
++    return FakeCall{.call_pc = 0};
+ }
+ 
+ }  // namespace Dynarmic::Backend::Arm64
+diff --git a/src/dynarmic/backend/arm64/address_space.h b/src/dynarmic/backend/arm64/address_space.h
+index 835566b..b445273 100644
+--- a/src/dynarmic/backend/arm64/address_space.h
++++ b/src/dynarmic/backend/arm64/address_space.h
+@@ -5,6 +5,7 @@
+ 
+ #pragma once
+ 
++#include <functional>
+ #include <map>
+ #include <optional>
+ 
+@@ -43,6 +44,12 @@ public:
+ 
+     void ClearCache();
+ 
++    // Vita3K iOS: times the cache filled up and was wiped to make room
++    std::uint64_t cache_full_clears = 0;
++    // Vita3K iOS: a full cache waiting to be wiped at the end of the current run (see Emit)
++    bool cache_clear_pending = false;
++    std::function<void()> request_deferred_clear;
++
+     void DumpDisassembly() const;
+ 
+ protected:
+diff --git a/src/dynarmic/backend/exception_handler_posix.cpp b/src/dynarmic/backend/exception_handler_posix.cpp
+index 2d76358..d4470f8 100644
+--- a/src/dynarmic/backend/exception_handler_posix.cpp
++++ b/src/dynarmic/backend/exception_handler_posix.cpp
+@@ -4,6 +4,7 @@
+  */
+ 
+ #include "dynarmic/backend/exception_handler.h"
++#include "dynarmic/interface/fault_resolver.h"
+ 
+ #ifdef __APPLE__
+ #    include <signal.h>
+@@ -16,6 +17,7 @@
+ #endif
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cstdlib>
+ #include <cstring>
+ #include <functional>
+@@ -40,6 +42,16 @@
+ #    error "Invalid architecture"
+ #endif
+ 
++namespace Dynarmic {
++namespace {
++std::atomic<FaultResolver> fault_resolver{nullptr};
++}  // namespace
++
++void SetFaultResolver(FaultResolver resolver) {
++    fault_resolver.store(resolver, std::memory_order_release);
++}
++}  // namespace Dynarmic
++
+ namespace Dynarmic::Backend {
+ 
+ namespace {
+@@ -59,6 +71,8 @@ public:
+ 
+     bool SupportsFastmem() const { return supports_fast_mem; }
+ 
++    void Install();
++
+ private:
+     auto FindCodeBlockInfo(u64 host_pc) {
+         return std::find_if(code_block_infos.begin(), code_block_infos.end(), [&](const auto& x) { return x.code_begin <= host_pc && x.code_end > host_pc; });
+@@ -84,6 +98,9 @@ void RegisterHandler() {
+     std::lock_guard<std::mutex> guard(handler_lock);
+     if (!sig_handler) {
+         sig_handler.emplace();
++    } else {
++        // retroGame: the emulator puts the previous handlers back when a game ends, in the same process
++        sig_handler->Install();
+     }
+ }
+ 
+@@ -102,6 +119,15 @@ SigHandler::SigHandler() {
+         return;
+     }
+ 
++    Install();
++}
++
++void SigHandler::Install() {
++    struct sigaction current;
++    if (sigaction(SIGSEGV, nullptr, &current) == 0 && (current.sa_flags & SA_SIGINFO) && current.sa_sigaction == &SigHandler::SigAction) {
++        return;
++    }
++
+     struct sigaction sa;
+     sa.sa_handler = nullptr;
+     sa.sa_sigaction = &SigHandler::SigAction;
+@@ -234,20 +260,44 @@ void SigHandler::SigAction(int sig, siginfo_t* info, void* raw_context) {
+ #        error "Unknown platform"
+ #    endif
+ 
+-    {
++#    if defined(__APPLE__)
++    // Only data aborts are fastmem accesses: anything else (an instruction fetch fault) goes on to the
++    // previous handler, as it would without fastmem
++    const u32 esr = static_cast<u32>(mctx->__es.__esr);
++    const u32 exception_class = esr >> 26;
++    const bool is_data_abort = exception_class == 0b100100 || exception_class == 0b100101;
++    const bool is_write = is_data_abort && (esr & (1u << 6));
++#    else
++    const bool is_data_abort = true;
++    const bool is_write = false;
++#    endif
++    if (is_data_abort) {
+         std::lock_guard<std::mutex> guard(sig_handler->code_block_infos_mutex);
+ 
+         const auto iter = sig_handler->FindCodeBlockInfo(CTX_PC);
+         if (iter != sig_handler->code_block_infos.end()) {
+-            FakeCall fc = iter->cb(CTX_PC);
+-
+-            CTX_PC = fc.call_pc;
+-
+-            return;
++            // The emulator's own trap (a page it protected to see changes) is settled there, and the
++            // access runs again with fastmem kept for this instruction
++            const auto resolver = fault_resolver.load(std::memory_order_acquire);
++            const FaultAction action = resolver ? resolver(info->si_addr, is_write) : FaultAction::UseCallbacks;
++            if (action == FaultAction::Retry) {
++                return;
++            }
++            if (action == FaultAction::UseCallbacks) {
++                FakeCall fc = iter->cb(CTX_PC);
++
++                // 0: not at a fastmem access after all, so the previous handler decides
++                if (fc.call_pc != 0) {
++                    CTX_PC = fc.call_pc;
++
++                    return;
++                }
++            }
+         }
+     }
+ 
+-    fmt::print(stderr, "Unhandled {} at pc {:#018x}\n", sig == SIGSEGV ? "SIGSEGV" : "SIGBUS", CTX_PC);
++    // Not ours: the previous handler (the emulator's) takes it, so no message here; the emulator's own
++    // write-tracked pages fault outside JIT code all the time
+ 
+ #elif defined(MCL_ARCHITECTURE_RISCV)
+ 
+diff --git a/src/dynarmic/common/spin_lock_arm64.cpp b/src/dynarmic/common/spin_lock_arm64.cpp
+index ccf807e..6146e79 100644
+--- a/src/dynarmic/common/spin_lock_arm64.cpp
++++ b/src/dynarmic/common/spin_lock_arm64.cpp
+@@ -3,9 +3,6 @@
+  * SPDX-License-Identifier: 0BSD
+  */
+ 
+-#include <mutex>
+-
+-#include <oaknut/code_block.hpp>
+ #include <oaknut/oaknut.hpp>
+ 
+ #include "dynarmic/backend/arm64/abi.h"
+@@ -35,52 +32,17 @@ void EmitSpinLockUnlock(oaknut::CodeGenerator& code, oaknut::XReg ptr) {
+     code.STLR(WZR, ptr);
+ }
+ 
+-namespace {
+-
+-struct SpinLockImpl {
+-    SpinLockImpl();
+-
+-    void Initialize();
+-
+-    oaknut::CodeBlock mem;
+-    oaknut::CodeGenerator code;
+-
+-    void (*lock)(volatile int*);
+-    void (*unlock)(volatile int*);
+-};
+-
+-std::once_flag flag;
+-SpinLockImpl impl;
+-
+-SpinLockImpl::SpinLockImpl()
+-        : mem{4096}
+-        , code{mem.ptr(), mem.ptr()} {}
+-
+-void SpinLockImpl::Initialize() {
+-    mem.unprotect();
+-
+-    lock = code.xptr<void (*)(volatile int*)>();
+-    EmitSpinLockLock(code, X0);
+-    code.RET();
+-
+-    unlock = code.xptr<void (*)(volatile int*)>();
+-    EmitSpinLockUnlock(code, X0);
+-    code.RET();
+-
+-    mem.protect();
+-    mem.invalidate_all();
+-}
+-
+-}  // namespace
+-
++// retroGame: no generated code here, the JIT memory of iOS comes from the frontend and is scarce
+ void SpinLock::Lock() {
+-    std::call_once(flag, &SpinLockImpl::Initialize, impl);
+-    impl.lock(&storage);
++    while (__atomic_exchange_n(&storage, 1, __ATOMIC_ACQUIRE) != 0) {
++        while (__atomic_load_n(&storage, __ATOMIC_RELAXED) != 0) {
++            __asm__ volatile("yield");
++        }
++    }
+ }
+ 
+ void SpinLock::Unlock() {
+-    std::call_once(flag, &SpinLockImpl::Initialize, impl);
+-    impl.unlock(&storage);
++    __atomic_store_n(&storage, 0, __ATOMIC_RELEASE);
+ }
+ 
+ }  // namespace Dynarmic
+diff --git a/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.cpp b/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.cpp
+index 276f838..228593d 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.cpp
++++ b/src/dynarmic/frontend/A32/translate/impl/a32_translate_impl.cpp
+@@ -29,8 +29,10 @@ bool TranslatorVisitor::VFPConditionPassed(Cond cond) {
+ }
+ 
+ bool TranslatorVisitor::InterpretThisInstruction() {
+-    ir.SetTerm(IR::Term::Interpret(ir.current_location));
+-    return false;
++    // The arm64 backend has no interpreter fallback (an Interpret terminal is ASSERT_FALSE there, which
++    // aborted the app: Dynasty Warriors 8 on iOS). Raise it as an undefined instruction instead: the
++    // embedder logs it and execution goes on after it, as the x64 backend's fallback lets it.
++    return RaiseException(Exception::UndefinedInstruction);
+ }
+ 
+ bool TranslatorVisitor::UnpredictableInstruction() {
+diff --git a/src/dynarmic/frontend/A32/translate/impl/hint.cpp b/src/dynarmic/frontend/A32/translate/impl/hint.cpp
+index 0ec6aef..db2a9e2 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/hint.cpp
++++ b/src/dynarmic/frontend/A32/translate/impl/hint.cpp
+@@ -9,7 +9,7 @@
+ namespace Dynarmic::A32 {
+ 
+ bool TranslatorVisitor::arm_PLD_imm(bool /*add*/, bool R, Reg /*n*/, Imm<12> /*imm12*/) {
+-    if (!options.hook_hint_instructions) {
++    if (!options.hook_hint_instructions || true) {
+         return true;
+     }
+ 
+@@ -18,7 +18,7 @@ bool TranslatorVisitor::arm_PLD_imm(bool /*add*/, bool R, Reg /*n*/, Imm<12> /*i
+ }
+ 
+ bool TranslatorVisitor::arm_PLD_reg(bool /*add*/, bool R, Reg /*n*/, Imm<5> /*imm5*/, ShiftType /*shift*/, Reg /*m*/) {
+-    if (!options.hook_hint_instructions) {
++    if (!options.hook_hint_instructions || true) {
+         return true;
+     }
+ 
+@@ -27,7 +27,7 @@ bool TranslatorVisitor::arm_PLD_reg(bool /*add*/, bool R, Reg /*n*/, Imm<5> /*im
+ }
+ 
+ bool TranslatorVisitor::arm_SEV() {
+-    if (!options.hook_hint_instructions) {
++    if (!options.hook_hint_instructions || true) {
+         return true;
+     }
+ 
+@@ -35,7 +35,7 @@ bool TranslatorVisitor::arm_SEV() {
+ }
+ 
+ bool TranslatorVisitor::arm_SEVL() {
+-    if (!options.hook_hint_instructions) {
++    if (!options.hook_hint_instructions || true) {
+         return true;
+     }
+ 
+diff --git a/src/dynarmic/frontend/A32/translate/impl/thumb16.cpp b/src/dynarmic/frontend/A32/translate/impl/thumb16.cpp
+index 67a94a0..177ae3f 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/thumb16.cpp
++++ b/src/dynarmic/frontend/A32/translate/impl/thumb16.cpp
+@@ -639,7 +639,7 @@ bool TranslatorVisitor::thumb16_SUB_sp(Imm<7> imm7) {
+ 
+ // SEV<c>
+ bool TranslatorVisitor::thumb16_SEV() {
+-    if (!options.hook_hint_instructions) {
++    if (!options.hook_hint_instructions || true) {
+         return true;
+     }
+     return RaiseException(Exception::SendEvent);
+@@ -647,7 +647,7 @@ bool TranslatorVisitor::thumb16_SEV() {
+ 
+ // SEVL<c>
+ bool TranslatorVisitor::thumb16_SEVL() {
+-    if (!options.hook_hint_instructions) {
++    if (!options.hook_hint_instructions || true) {
+         return true;
+     }
+     return RaiseException(Exception::SendEventLocal);
+diff --git a/src/dynarmic/frontend/A32/translate/impl/thumb32_load_byte.cpp b/src/dynarmic/frontend/A32/translate/impl/thumb32_load_byte.cpp
+index 42b2ebf..251d784 100644
+--- a/src/dynarmic/frontend/A32/translate/impl/thumb32_load_byte.cpp
++++ b/src/dynarmic/frontend/A32/translate/impl/thumb32_load_byte.cpp
+@@ -8,7 +8,7 @@
+ 
+ namespace Dynarmic::A32 {
+ static bool PLDHandler(TranslatorVisitor& v, bool W) {
+-    if (!v.options.hook_hint_instructions) {
++    if (!v.options.hook_hint_instructions || true) {
+         return true;
+     }
+ 
+@@ -18,7 +18,7 @@ static bool PLDHandler(TranslatorVisitor& v, bool W) {
+ }
+ 
+ static bool PLIHandler(TranslatorVisitor& v) {
+-    if (!v.options.hook_hint_instructions) {
++    if (!v.options.hook_hint_instructions || true) {
+         return true;
+     }
+ 
+diff --git a/src/dynarmic/interface/A32/a32.h b/src/dynarmic/interface/A32/a32.h
+index e1c5b40..1ffb5f9 100644
+--- a/src/dynarmic/interface/A32/a32.h
++++ b/src/dynarmic/interface/A32/a32.h
+@@ -40,6 +40,9 @@ public:
+      */
+     void ClearCache();
+ 
++    /// Vita3K iOS (ARM64 backend only): how many times the code cache filled up and was wiped
++    std::uint64_t CodeCacheFullClears() const;
++
+     /**
+      * Invalidate the code cache at a range of addresses.
+      * @param start_address The starting address of the range to invalidate.
+diff --git a/src/dynarmic/interface/fault_resolver.h b/src/dynarmic/interface/fault_resolver.h
+new file mode 100644
+index 0000000..c1546e7
+--- /dev/null
++++ b/src/dynarmic/interface/fault_resolver.h
+@@ -0,0 +1,23 @@
++/* This file is part of the dynarmic project.
++ * SPDX-License-Identifier: 0BSD
++ */
++
++#pragma once
++
++namespace Dynarmic {
++
++/// What the POSIX fault handler does with a data abort inside JIT code
++enum class FaultAction {
++    UseCallbacks,  ///< a fastmem access that can't be done directly: send it to the memory callbacks
++    Retry,         ///< dealt with (e.g. a page the emulator write-protected, now unprotected): run it again
++    PassOn,        ///< the handler that was installed before dynarmic's decides
++};
++
++/// Called from the POSIX fault handler for a data abort inside JIT code, before anything else.
++/// Must be async-signal tolerant.
++using FaultResolver = FaultAction (*)(void* fault_address, bool is_write);
++
++/// Only the POSIX exception handler (Linux, the BSDs, iOS) calls it.
++void SetFaultResolver(FaultResolver resolver);
++
++}  // namespace Dynarmic
+diff --git a/src/dynarmic/ir/opt/verification_pass.cpp b/src/dynarmic/ir/opt/verification_pass.cpp
+index 8bc9e6f..8d8f013 100644
+--- a/src/dynarmic/ir/opt/verification_pass.cpp
++++ b/src/dynarmic/ir/opt/verification_pass.cpp
+@@ -18,6 +18,12 @@
+ namespace Dynarmic::Optimization {
+ 
+ void VerificationPass(const IR::Block& block) {
++#ifdef NDEBUG
++    // A self-check of the IR, run on every block compiled; release builds skip it (compiles are frequent on iOS,
++    // where code caches start small)
++    (void)block;
++    return;
++#endif
+     for (const auto& inst : block) {
+         for (size_t i = 0; i < inst.NumArgs(); i++) {
+             const IR::Type t1 = inst.GetArg(i).GetType();
