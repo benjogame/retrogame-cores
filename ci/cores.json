@@ -150,7 +150,7 @@
   "timeout": 150
  },
  {
-  "name": "play",
+  "name": "play", "runner": "macos-15-intel",
   "owner": "jpd002",
   "repo": "Play-",
   "commit": "c15873b58aeaa6ae6dd0e2886b6d4804afa9c76d",
@@ -161,7 +161,7 @@
   "timeout": 120
  },
  {
-  "name": "armsx2",
+  "name": "armsx2", "runner": "macos-15-intel",
   "owner": "ARMSX2",
   "repo": "ARMSX2",
   "commit": "6a76ea30835cffca5dfb48db3e3da322c29988e5",
