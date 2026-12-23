@@ -42,16 +42,20 @@ correr() {
   if kill -0 $P 2>/dev/null; then echo "sigue abierta a los $2 s"; else echo "SE CERRÓ a los $i s"; fi
   xcrun simctl terminate "$SIM" "$1" 2>/dev/null || true; wait $P 2>/dev/null || true
 }
-# Guarda los informes de cierre y muestra dónde falló cada uno.
+# informes <resultado>: guarda los informes de cierre y muestra dónde falló cada uno. macOS tarda unos segundos en escribirlos.
 informes() {
-  cp ~/Library/Logs/DiagnosticReports/Prueba*.ips "$1/" 2>/dev/null || true
+  local i D=~/Library/Logs/DiagnosticReports
+  for i in 1 2 3 4 5 6; do ls "$D"/{Prueba,RetroGame}*.ips >/dev/null 2>&1 && break; sleep 5; done
+  sleep 5; cp "$D"/{Prueba,RetroGame}*.ips "$1/" 2>/dev/null || true
   python3 - "$1"/*.ips <<'P' || true
 import json, sys
 for f in sys.argv[1:4]:
     try: d = json.loads(open(f).read().split("\n", 1)[1])
     except Exception as e: print("informe ilegible", e); continue
-    im = d.get("usedImages", []); print("CIERRE", d.get("exception"), d.get("termination"))
-    for c in d["threads"][d.get("faultingThread", 0)]["frames"][:18]:
-        print("   ", im[c["imageIndex"]].get("name"), c.get("symbol", hex(c["imageOffset"])))
+    im = d.get("usedImages", []); t = d["threads"][d.get("faultingThread", 0)]
+    print("CIERRE", d.get("procName"), d.get("exception"), d.get("termination"), d.get("asi"), "hilo:", t.get("name"), t.get("queue"))
+    e = t.get("threadState", {}); print("   ", {k: hex(e[k]["value"]) for k in ("pc", "lr", "sp", "far", "esr") if k in e}, [hex(x["value"]) for x in e.get("x", [])[:29]])
+    for c in t["frames"][:30]:
+        print("   ", im[c["imageIndex"]].get("name"), c.get("symbol", ""), hex(c["imageOffset"]))
 P
 }
