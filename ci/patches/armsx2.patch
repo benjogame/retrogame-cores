@@ -1,0 +1,785 @@
+diff --git a/.github/workflows/scripts/macos/build-dependencies-embedded.sh b/.github/workflows/scripts/macos/build-dependencies-embedded.sh
+index 95502bf20..412b3f84b 100755
+--- a/.github/workflows/scripts/macos/build-dependencies-embedded.sh
++++ b/.github/workflows/scripts/macos/build-dependencies-embedded.sh
+@@ -34,7 +34,7 @@ fi
+ case "$APPLE_PLATFORM" in
+ 	ios)
+ 		SYSTEM_NAME=iOS
+-		SYSROOT=iphoneos
++		SYSROOT="${APPLE_SYSROOT:-iphoneos}"
+ 		;;
+ 	tvos)
+ 		SYSTEM_NAME=tvOS
+diff --git a/common/Darwin/DarwinMisc.cpp b/common/Darwin/DarwinMisc.cpp
+index 0854b804e..6ce9369b0 100644
+--- a/common/Darwin/DarwinMisc.cpp
++++ b/common/Darwin/DarwinMisc.cpp
+@@ -1036,8 +1036,38 @@ static void JIT26Detach(void)
+ }
+ #endif
+ 
++static DarwinMisc::FrontendCodeAlloc s_frontend_code_alloc = nullptr;
++static DarwinMisc::FrontendCodeFree s_frontend_code_free = nullptr;
++static void* s_frontend_code_rx = nullptr;
++
++void DarwinMisc::SetFrontendCodeAllocator(FrontendCodeAlloc alloc, FrontendCodeFree free)
++{
++	s_frontend_code_alloc = alloc;
++	s_frontend_code_free = free;
++}
++
+ void* DarwinMisc::MmapCodeDualMap(size_t size)
+ {
++	if (s_frontend_code_alloc)
++	{
++		void* rx = nullptr;
++		void* rw = nullptr;
++		if (!s_frontend_code_alloc(size, &rx, &rw) || !rx || !rw)
++		{
++			std::fprintf(stderr, "@@JIT_ALLOC@@ frontend_refused size=0x%zx\n", size);
++			std::fflush(stderr);
++			return nullptr;
++		}
++		std::lock_guard<std::mutex> validation_lock(s_jit_validation_mutex);
++		g_code_rw_offset = static_cast<u8*>(rw) - static_cast<u8*>(rx);
++		g_code_rw_base = reinterpret_cast<uintptr_t>(rw);
++		g_code_rw_size = size;
++		s_frontend_code_rx = rx;
++		std::fprintf(stderr, "@@JIT_ALLOC@@ frontend_ok rx=%p rw=%p size=0x%zx\n", rx, rw, size);
++		std::fflush(stderr);
++		return rx;
++	}
++
+ #if !TARGET_OS_IPHONE || TARGET_OS_SIMULATOR
+ 	// [jit-transplant] CI-only test hook: ARMSX2_FORCE_DUAL_MAP=1 on macOS
+ 	// builds the iOS-style vm_remap RW alias (g_code_rw_offset != 0) instead
+@@ -1348,6 +1378,13 @@ void DarwinMisc::MunmapCodeDualMap(void* rx_ptr, size_t size)
+ 	g_code_rw_offset = 0;
+ 	g_code_rw_base = 0;
+ 	g_code_rw_size = 0;
++	if (rx_ptr && rx_ptr == s_frontend_code_rx)
++	{
++		s_frontend_code_rx = nullptr;
++		if (s_frontend_code_free)
++			s_frontend_code_free(rx_ptr);
++		return;
++	}
+ 	if (rw_base && rw_offset != 0)
+ 		vm_deallocate(mach_task_self(), static_cast<vm_address_t>(rw_base), static_cast<vm_size_t>(rw_size));
+ 	if (rx_ptr)
+diff --git a/common/Darwin/DarwinMisc.h b/common/Darwin/DarwinMisc.h
+index 6db16dce1..9f24dfa2f 100644
+--- a/common/Darwin/DarwinMisc.h
++++ b/common/Darwin/DarwinMisc.h
+@@ -149,6 +149,13 @@ struct CPUClass {
+     // Free dual-mapped code memory
+     void MunmapCodeDualMap(void* rx_ptr, size_t size);
+ 
++    // Libretro: the frontend may own all the executable memory of the process (iOS 26 hands it
++    // out once, through a debugger that is gone afterwards). When these are set, the code arena
++    // comes from there and nothing else is tried.
++    using FrontendCodeAlloc = bool (*)(size_t size, void** rx, void** rw);
++    using FrontendCodeFree = void (*)(void* rx);
++    void SetFrontendCodeAllocator(FrontendCodeAlloc alloc, FrontendCodeFree free);
++
+     // [P49] Legacy lazy toggle: flip RW→RX + icache flush before JIT dispatch.
+     // Call this once before entering JIT code (e.g., in recExecute dispatcher).
+     // No-op on non-Legacy modes.
+diff --git a/pcsx2-libretro/Main.cpp b/pcsx2-libretro/Main.cpp
+index 694bf548d..2ca3e9794 100644
+--- a/pcsx2-libretro/Main.cpp
++++ b/pcsx2-libretro/Main.cpp
+@@ -71,6 +71,29 @@
+ #include "pcsx2/CDVD/CDVDcommon.h"
+ #include "pcsx2/GS.h"
+ #include "pcsx2/GS/Renderers/Common/LibretroHandoff.h"
++#include "pcsx2/GS/Renderers/Metal/MTLLibretro.h"
++#ifdef __APPLE__
++#include <TargetConditionals.h>
++#include "common/Darwin/DarwinMisc.h"
++
++// Newer than the libretro.h in 3rdparty.
++#ifndef RETRO_ENVIRONMENT_EXEC_MEM_ALLOC
++#define RETRO_ENVIRONMENT_EXEC_MEM_ALLOC 83
++#define RETRO_ENVIRONMENT_EXEC_MEM_FREE 84
++struct retro_exec_mem_alloc
++{
++	unsigned version;
++	size_t size;
++	unsigned mode;
++	void* rx;
++	void* rw;
++};
++struct retro_exec_mem_free
++{
++	void* rx;
++};
++#endif
++#endif
+ #ifdef ENABLE_VULKAN
+ #include "pcsx2/GS/Renderers/Vulkan/GSDeviceVK.h"
+ #include "pcsx2/GS/Renderers/Vulkan/VKLibretro.h"
+@@ -174,6 +197,8 @@ namespace LibretroCore
+ 	// has to park on that reset all the same, since GSDeviceOGL cannot open
+ 	// before there is a context to open against.
+ 	static bool s_hw_render_gl = false;
++	// Metal needs nothing from the frontend: it gets finished pixels (MTLLibretro.h).
++	static bool s_metal = false;
+ 	static std::atomic<bool> s_cpu_thread_initialized{false};
+ 	static std::atomic<bool> s_context_ready{false};
+ 	// The CPU thread is in WaitForGLContext() with the GS closed. Under s_cpu_queue_lock, as the changes of
+@@ -280,6 +305,8 @@ bool LibretroCore::InitializeConfig()
+ 		s_base_settings->SetIntValue("EmuCore/GS", "Renderer",
+ 			static_cast<int>(GSRendererType::VK));
+ 		s_base_settings->SetBoolValue("InputSources", "SDL", false);
++		// The frontend picks the renderer; its settings hints are noise on screen.
++		s_base_settings->SetBoolValue("EmuCore", "WarnAboutUnsafeSettings", false);
+ 		// Audio goes out through retro_run pulling the stream ring; the Null
+ 		// backend keeps SPU2 mixing into the ring with no device thread.
+ 		s_base_settings->SetStringValue("SPU2/Output", "Backend", "Null");
+@@ -1035,6 +1062,8 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
+ 		{{"Vulkan", nullptr}, {"Software", nullptr}, {nullptr, nullptr}}, "Vulkan"},
+ #elif defined(ENABLE_OPENGL)
+ 		{{"OpenGL", nullptr}, {"Software", nullptr}, {nullptr, nullptr}}, "OpenGL"},
++#elif defined(ARMSX2_LIBRETRO_METAL)
++		{{"Metal", nullptr}, {"Software", nullptr}, {nullptr, nullptr}}, "Metal"},
+ #else
+ 		{{"Software", nullptr}, {nullptr, nullptr}}, "Software"},
+ #endif
+@@ -1178,6 +1207,8 @@ static struct retro_variable kCoreVariables[] = {
+ 	{"armsx2_renderer", "GS renderer (restart); Vulkan|Software"},
+ #elif defined(ENABLE_OPENGL)
+ 	{"armsx2_renderer", "GS renderer (restart); OpenGL|Software"},
++#elif defined(ARMSX2_LIBRETRO_METAL)
++	{"armsx2_renderer", "GS renderer (restart); Metal|Software"},
+ #else
+ 	{"armsx2_renderer", "GS renderer (restart); Software"},
+ #endif
+@@ -1707,6 +1738,9 @@ static void UpdateFrameLimiter()
+ #endif
+ #ifdef ENABLE_OPENGL
+ 	pacing |= GLLibretro::IsPacing();
++#endif
++#ifdef ARMSX2_LIBRETRO_METAL
++	pacing |= MTLLibretro::IsPacing();
+ #endif
+ 	const float fps = VMManager::HasValidVM() ? VMManager::GetFrameRate() : s_frontend_fps;
+ 	VMManager::SetPacedByFrontend(pacing && std::abs(fps - s_frontend_fps) <= 0.25f);
+@@ -1723,6 +1757,9 @@ static void SetFramePacing(bool enabled)
+ #endif
+ #ifdef ENABLE_OPENGL
+ 	GLLibretro::SetPacing(enabled && GLLibretro::Active);
++#endif
++#ifdef ARMSX2_LIBRETRO_METAL
++	MTLLibretro::SetPacing(enabled && MTLLibretro::Active);
+ #endif
+ 	UpdateFrameLimiter();
+ }
+@@ -2062,7 +2099,7 @@ static retro_game_geometry GetGeometry()
+ 
+ // Hands over the picture that waits in the frontend's context, or repeats the last one. A repeat has the size of the
+ // picture it repeats: RetroArch computes its integer scaling from the size it gets here, not from the geometry.
+-static void ShowPicture(u32 width, u32 height)
++static void ShowPicture(u32 width, u32 height, const void* pixels = RETRO_HW_FRAME_BUFFER_VALID, size_t pitch = 0)
+ {
+ 	if (width != s_picture_width || height != s_picture_height)
+ 	{
+@@ -2071,7 +2108,7 @@ static void ShowPicture(u32 width, u32 height)
+ 		retro_game_geometry geometry = GetGeometry();
+ 		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
+ 	}
+-	video_cb(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
++	video_cb(pixels, width, height, pitch);
+ }
+ 
+ static void RepeatPicture()
+@@ -2114,6 +2151,28 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+ 
+ 	CrashHandler::Install();
+ 
++#if defined(__APPLE__) && TARGET_OS_IPHONE
++	// All the executable memory comes from the frontend. If it has none to give, the code arena
++	// fails to allocate and the interpreters take over.
++	DarwinMisc::iPSX2_FORCE_EE_INTERP = 0;
++	DarwinMisc::SetFrontendCodeAllocator(
++		[](size_t size, void** rx, void** rw) -> bool {
++			retro_exec_mem_alloc request = {};
++			request.version = 1;
++			request.size = size;
++			if (!environ_cb(RETRO_ENVIRONMENT_EXEC_MEM_ALLOC, &request) || !request.rx || !request.rw)
++				return false;
++			*rx = request.rx;
++			*rw = request.rw;
++			return true;
++		},
++		[](void* rx) {
++			retro_exec_mem_free request = {};
++			request.rx = rx;
++			environ_cb(RETRO_ENVIRONMENT_EXEC_MEM_FREE, &request);
++		});
++#endif
++
+ 	if (!LibretroCore::InitializeConfig())
+ 	{
+ 		log_cb(RETRO_LOG_ERROR, "Failed to initialize config.\n");
+@@ -2362,6 +2421,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+ 		}
+ 	}
+ 
++#ifdef ARMSX2_LIBRETRO_METAL
++	LibretroCore::s_metal = MTLLibretro::Active = true;
++	have_context = true;
++	LibretroCore::s_context_ready.store(true, std::memory_order_release);
++#endif
++
+ 	// The renderer setting has to name the API that was actually granted, or
+ 	// the GS would open a device for one and draw into the other's context.
+ 	// Software keeps its own setting: it draws on the CPU and only presents
+@@ -2370,7 +2435,9 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+ 	GSRendererType granted = GSRendererType::Null;
+ 	if (have_context)
+ 	{
+-		if (LibretroCore::s_hw_render_gl)
++		if (LibretroCore::s_metal)
++			granted = GSRendererType::Metal;
++		else if (LibretroCore::s_hw_render_gl)
+ 			granted = GSRendererType::OGL;
+ 		else
+ 			granted = GSRendererType::VK;
+@@ -2383,7 +2450,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+ 
+ 	if (!software && granted != static_cast<GSRendererType>(renderer_setting))
+ 	{
+-		if (have_context)
++		if (have_context && !LibretroCore::s_metal)
+ 		{
+ 			log_cb(RETRO_LOG_WARN, "Renderer was set to %s, but the frontend gave a %s context; using that instead.\n",
+ 				renderer_setting == static_cast<int>(GSRendererType::OGL) ? "OpenGL" : "Vulkan",
+@@ -2411,6 +2478,9 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+ 	while (!LibretroCore::s_cpu_thread_initialized.load(std::memory_order_acquire))
+ 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+ 
++	if (LibretroCore::s_metal)
++		SetFramePacing(true);
++
+ 	return true;
+ }
+ 
+@@ -2440,6 +2510,13 @@ RETRO_API void retro_unload_game(void)
+ 		LibretroCore::s_cpu_thread.join();
+ 	ReleaseCamera();
+ 
++	// dlclose does not unload a library with Objective-C classes, so the next game finds these layers as
++	// they are left here.
++	{
++		auto lock = Host::GetSettingsLock();
++		Host::Internal::SetBaseSettingsLayer(nullptr);
++		Host::Internal::SetSecretsSettingsLayer(nullptr);
++	}
+ 	s_base_settings.reset();
+ 	s_secrets_settings.reset();
+ 	LibretroCore::s_content_path.clear();
+@@ -2454,6 +2531,10 @@ RETRO_API void retro_unload_game(void)
+ #ifdef ENABLE_OPENGL
+ 	GLLibretro::Shutdown();
+ 	GLLibretro::Active = false;
++#endif
++#ifdef ARMSX2_LIBRETRO_METAL
++	MTLLibretro::Shutdown();
++	LibretroCore::s_metal = MTLLibretro::Active = false;
+ #endif
+ 	LibretroCore::s_context_ready.store(false, std::memory_order_release);
+ 	LibretroCore::s_cpu_thread_initialized.store(false, std::memory_order_release);
+@@ -2556,6 +2637,23 @@ RETRO_API void retro_run(void)
+ 		}
+ 	}
+ 	else
++#endif
++#ifdef ARMSX2_LIBRETRO_METAL
++	if (LibretroCore::s_metal)
++	{
++		MTLLibretro::Frame frame;
++		const void* pixels = nullptr;
++		if (MTLLibretro::TakeFrame(&frame, vsync_wait))
++		{
++			pixels = MTLLibretro::WaitPixels(frame);
++			if (pixels)
++				ShowPicture(frame.width, frame.height, pixels, frame.pitch);
++			MTLLibretro::ReleaseFrame(frame);
++		}
++		if (!pixels)
++			RepeatPicture();
++	}
++	else
+ #endif
+ 	if (LibretroCore::s_hw_render_gl)
+ 	{
+@@ -2752,10 +2850,10 @@ RETRO_API unsigned retro_get_region(void)
+ 
+ RETRO_API void* retro_get_memory_data(unsigned id)
+ {
+-	return nullptr;
++	return (id == RETRO_MEMORY_SYSTEM_RAM && VMManager::HasValidVM()) ? SysMemory::GetEEMem() : nullptr;
+ }
+ 
+ RETRO_API size_t retro_get_memory_size(unsigned id)
+ {
+-	return 0;
++	return (id == RETRO_MEMORY_SYSTEM_RAM && VMManager::HasValidVM()) ? Ps2MemSize::MainRam : 0;
+ }
+diff --git a/pcsx2/CMakeLists.txt b/pcsx2/CMakeLists.txt
+index 7bd6f5b08..f744ea8ac 100644
+--- a/pcsx2/CMakeLists.txt
++++ b/pcsx2/CMakeLists.txt
+@@ -1421,6 +1421,7 @@ if(APPLE)
+ 		GS/Renderers/Metal/GSDeviceMTL.mm
+ 		GS/Renderers/Metal/GSMTLDeviceInfo.mm
+ 		GS/Renderers/Metal/GSTextureMTL.mm
++		GS/Renderers/Metal/MTLLibretro.mm
+ 	)
+ 	list(APPEND pcsx2GSHeaders
+ 		GS/Renderers/Metal/GSDeviceMTL.h
+@@ -1429,6 +1430,7 @@ if(APPLE)
+ 		GS/Renderers/Metal/GSMTLSharedHeader.h
+ 		GS/Renderers/Metal/GSMTLShaderCommon.h
+ 		GS/Renderers/Metal/GSTextureMTL.h
++		GS/Renderers/Metal/MTLLibretro.h
+ 	)
+ endif()
+ 
+@@ -2288,6 +2290,7 @@ if (APPLE)
+ 	# MTLFXSpatialScalerDescriptor, because the header is there and
+ 	# PCSX2_HAS_METALFX is 1.
+ 	if(NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS"
++	   AND NOT CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator"
+ 	   AND (ARMSX2_REAL_DEVICE OR ARMSX2_MAC_CATALYST OR ENABLE_LIBRETRO
+ 	        OR NOT CMAKE_SYSTEM_NAME STREQUAL "iOS"))
+ 		target_link_options(PCSX2_FLAGS INTERFACE "SHELL:-weak_framework MetalFX")
+diff --git a/pcsx2/GS/Renderers/Common/GSRenderer.cpp b/pcsx2/GS/Renderers/Common/GSRenderer.cpp
+index b29c11a53..ab87b8a19 100644
+--- a/pcsx2/GS/Renderers/Common/GSRenderer.cpp
++++ b/pcsx2/GS/Renderers/Common/GSRenderer.cpp
+@@ -11,6 +11,7 @@
+ #include "GS/Renderers/Common/GSPresentationPolicy.h"
+ #include "GS/Renderers/Common/GSSnapshotPolicy.h"
+ #include "GS/Renderers/Common/LibretroHandoff.h"
++#include "GS/Renderers/Metal/MTLLibretro.h"
+ #include "GS/DriverReport/GSDriverReport.h"
+ #include "GS/GSDump.h"
+ #include "GS/GSDumpBundle.h"
+@@ -1089,6 +1090,10 @@ static GSVector4 RemotePlayArea(const GSVector4& draw_rect)
+ 
+ static bool HasLibretroCanvas()
+ {
++#ifdef ARMSX2_LIBRETRO_METAL
++	if (MTLLibretro::Active)
++		return true;
++#endif
+ #ifdef ENABLE_VULKAN
+ 	if (VKLibretro::Active)
+ 		return true;
+diff --git a/pcsx2/GS/Renderers/Metal/GSDeviceMTL.h b/pcsx2/GS/Renderers/Metal/GSDeviceMTL.h
+index 72b003a1c..dae58111a 100644
+--- a/pcsx2/GS/Renderers/Metal/GSDeviceMTL.h
++++ b/pcsx2/GS/Renderers/Metal/GSDeviceMTL.h
+@@ -246,6 +246,11 @@ public:
+ 	MRCOwned<GSMTLView*> m_view;
+ 	MRCOwned<CAMetalLayer*> m_layer;
+ 	MRCOwned<id<CAMetalDrawable>> m_current_drawable;
++	// Libretro: what the present pass draws into, and the buffers the frontend reads it from.
++	// Three buffers: one the GPU fills, one waiting for retro_run, one retro_run is reading.
++	MRCOwned<id<MTLTexture>> m_libretro_target;
++	MRCOwned<id<MTLBuffer>> m_libretro_buffers[3];
++	u32 m_libretro_buffer_index = 0;
+ 	MRCOwned<MTLRenderPassDescriptor*> m_pass_desc;
+ 	u32 m_capture_start_frame;
+ 	UsePresentDrawable m_use_present_drawable;
+diff --git a/pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm b/pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm
+index b4f867cb8..f406bb325 100644
+--- a/pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm
++++ b/pcsx2/GS/Renderers/Metal/GSDeviceMTL.mm
+@@ -5,6 +5,7 @@
+ #include "GS/GSGL.h"
+ #include "GS/Renderers/Metal/GSMetalCPPAccessible.h"
+ #include "GS/Renderers/Metal/GSDeviceMTL.h"
++#include "GS/Renderers/Metal/MTLLibretro.h"
+ #include "GS/Renderers/Metal/GSTextureMTL.h"
+ #include "GS/GSPerfMon.h"
+ #include "GS/GSShaderCompileIndicator.h"
+@@ -1360,10 +1361,15 @@ bool GSDeviceMTL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
+ 		if (!AcquireWindow(true))
+ 			return false;
+ 
+-		OnMainThread([this]
++		// Without a window there is nothing to attach, and a libretro frontend's main thread may
++		// be waiting for this one.
++		if (m_window_info.type != WindowInfo::Type::Surfaceless)
+ 		{
+-			AttachSurfaceOnMainThread();
+-		});
++			OnMainThread([this]
++			{
++				AttachSurfaceOnMainThread();
++			});
++		}
+ 
+ 		// Metal does not support mailbox.
+ 		m_vsync_mode = (m_vsync_mode == GSVSyncMode::Mailbox) ? GSVSyncMode::FIFO : m_vsync_mode;
+@@ -1376,7 +1382,7 @@ bool GSDeviceMTL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
+ 		return false;
+ 	}
+ 
+-	MTLPixelFormat layer_px_fmt = [m_layer pixelFormat];
++	MTLPixelFormat layer_px_fmt = m_layer ? [m_layer pixelFormat] : MTLPixelFormatBGRA8Unorm;
+ 
+ 	m_features.broken_point_sampler = false;
+ 	m_features.vs_expand = !GSConfig.DisableVertexShaderExpand;
+@@ -1706,7 +1712,13 @@ bool GSDeviceMTL::Create(GSVSyncMode vsync_mode, bool allow_present_throttle)
+ 
+ void GSDeviceMTL::Destroy()
+ { @autoreleasepool {
++#ifdef ARMSX2_LIBRETRO_METAL
++	MTLLibretro::SetPacing(false);
++#endif
+ 	FlushEncoders();
++	m_libretro_target = nullptr;
++	for (MRCOwned<id<MTLBuffer>>& buffer : m_libretro_buffers)
++		buffer = nullptr;
+ 	DestroyShaderChain();
+ 	std::lock_guard<std::mutex> guard(m_backref->first);
+ 	m_backref->second = nullptr;
+@@ -1772,6 +1784,14 @@ std::string GSDeviceMTL::GetDriverInfo() const
+ void GSDeviceMTL::ResizeWindow(u32 new_window_width, u32 new_window_height, float new_window_scale)
+ {
+ 	m_window_info.surface_scale = new_window_scale;
++#ifdef ARMSX2_LIBRETRO_METAL
++	if (MTLLibretro::Active)
++	{
++		m_window_info.surface_width = new_window_width;
++		m_window_info.surface_height = new_window_height;
++		return;
++	}
++#endif
+ 	if (!m_layer ||
+ 		(m_window_info.surface_width == new_window_width && m_window_info.surface_height == new_window_height))
+ 	{
+@@ -1812,9 +1832,23 @@ GSDevice::PresentResult GSDeviceMTL::DoBeginPresent(bool frame_skip)
+ { @autoreleasepool {
+ 	if (m_capture_start_frame && FrameNo() == m_capture_start_frame)
+ 		s_capture_next = true;
+-	if (frame_skip || m_window_info.type == WindowInfo::Type::Surfaceless || !g_gs_device)
++#ifdef ARMSX2_LIBRETRO_METAL
++	const bool libretro = MTLLibretro::Active;
++#else
++	constexpr bool libretro = false;
++#endif
++	if (frame_skip || (!libretro && m_window_info.type == WindowInfo::Type::Surfaceless) || !g_gs_device)
+ 	{
+ 		ImGui::EndFrame();
++#ifdef ARMSX2_LIBRETRO_METAL
++		if (libretro)
++		{
++			// Submit what there is: retro_run is about to take this vsync, frame or not.
++			FlushEncoders();
++			MTLLibretro::SkipFrame();
++			return PresentResult::FrameSkipped;
++		}
++#endif
+ 		if (frame_skip && GSGetPresentCapRenderSkip() && !GSGetPresentCapSuspended())
+ 		{
+ 			// Keep compatible work in one command buffer across capped frames. This
+@@ -1854,6 +1888,35 @@ GSDevice::PresentResult GSDeviceMTL::DoBeginPresent(bool frame_skip)
+ 		return PresentResult::FrameSkipped;
+ 	}
+ 	id<MTLCommandBuffer> buf = GetRenderCmdBuf();
++#ifdef ARMSX2_LIBRETRO_METAL
++	if (libretro)
++	{
++		EndRenderPass();
++		const u32 width = std::max(m_window_info.surface_width, 1u);
++		const u32 height = std::max(m_window_info.surface_height, 1u);
++		if (!m_libretro_target || [m_libretro_target width] != width || [m_libretro_target height] != height)
++		{
++			MTLTextureDescriptor* desc = [MTLTextureDescriptor
++				texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:width height:height mipmapped:NO];
++			[desc setUsage:MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead];
++			[desc setStorageMode:MTLStorageModePrivate];
++			m_libretro_target = MRCTransfer([m_dev.dev newTextureWithDescriptor:desc]);
++			[m_libretro_target setLabel:@"Libretro Output"];
++		}
++		if (!m_libretro_target)
++		{
++			FlushEncoders();
++			ImGui::EndFrame();
++			MTLLibretro::SkipFrame();
++			return PresentResult::FrameSkipped;
++		}
++		[m_pass_desc colorAttachments][0].texture = m_libretro_target;
++		id<MTLRenderCommandEncoder> enc = [buf renderCommandEncoderWithDescriptor:m_pass_desc];
++		[enc setLabel:@"Present"];
++		m_current_render.encoder = MRCRetain(enc);
++		return PresentResult::OK;
++	}
++#endif
+ 	m_current_drawable = MRCRetain([m_layer nextDrawable]);
+ 	EndRenderPass();
+ 	if (!m_current_drawable)
+@@ -1877,6 +1940,50 @@ void GSDeviceMTL::EndPresent()
+ 	ImGui::Render();
+ 	RenderImGui(ImGui::GetDrawData());
+ 	EndRenderPass();
++#ifdef ARMSX2_LIBRETRO_METAL
++	if (MTLLibretro::Active)
++	{
++		const u32 width = static_cast<u32>([m_libretro_target width]);
++		const u32 height = static_cast<u32>([m_libretro_target height]);
++		const u32 pitch = (width * 4 + 255) & ~255u;
++		const size_t size = static_cast<size_t>(pitch) * height;
++		MRCOwned<id<MTLBuffer>>& buffer = m_libretro_buffers[m_libretro_buffer_index];
++		m_libretro_buffer_index = (m_libretro_buffer_index + 1) % std::size(m_libretro_buffers);
++		if (!buffer || [buffer length] < size)
++			buffer = MRCTransfer([m_dev.dev newBufferWithLength:size options:MTLResourceStorageModeShared]);
++
++		MTLLibretro::Frame frame;
++		if (buffer)
++		{
++			id<MTLBlitCommandEncoder> blit = [m_current_render_cmdbuf blitCommandEncoder];
++			[blit setLabel:@"Libretro Readback"];
++			[blit copyFromTexture:m_libretro_target
++			             sourceSlice:0
++			             sourceLevel:0
++			            sourceOrigin:MTLOriginMake(0, 0, 0)
++			              sourceSize:MTLSizeMake(width, height, 1)
++			                toBuffer:buffer
++			       destinationOffset:0
++			  destinationBytesPerRow:pitch
++			destinationBytesPerImage:size];
++			[blit endEncoding];
++			id<MTLCommandBuffer> cmdbuf = m_current_render_cmdbuf;
++			id<MTLBuffer> pixels = buffer;
++			frame.command_buffer = const_cast<void*>(CFRetain((__bridge CFTypeRef)cmdbuf));
++			frame.buffer = const_cast<void*>(CFRetain((__bridge CFTypeRef)pixels));
++			frame.width = width;
++			frame.height = height;
++			frame.pitch = pitch;
++		}
++		FlushEncoders();
++		FrameCompleted();
++		if (frame.buffer)
++			MTLLibretro::PublishFrame(frame);
++		else
++			MTLLibretro::SkipFrame();
++		return;
++	}
++#endif
+ 	if (m_current_drawable)
+ 	{
+ 		const bool use_present_drawable = m_use_present_drawable == UsePresentDrawable::Always ||
+diff --git a/pcsx2/GS/Renderers/Metal/MTLLibretro.h b/pcsx2/GS/Renderers/Metal/MTLLibretro.h
+new file mode 100644
+index 000000000..51127b938
+--- /dev/null
++++ b/pcsx2/GS/Renderers/Metal/MTLLibretro.h
+@@ -0,0 +1,50 @@
++// SPDX-FileCopyrightText: 2026 retroGame
++// SPDX-License-Identifier: GPL-3.0+
++
++// Libretro frame handoff for the Metal renderer.
++//
++// libretro has no Metal context, and the iOS core is built without Vulkan or OpenGL, so the GS
++// would draw for nobody. Here the GS thread presents into a texture of its own, the GPU copies it
++// into shared memory, and retro_run hands that memory to the frontend as a normal XRGB8888 frame.
++// iPad memory is unified, so the only cost is that one copy.
++//
++// Plain C++ on purpose: pcsx2-libretro/Main.cpp is not Objective-C.
++
++#pragma once
++
++#include "common/Pcsx2Types.h"
++
++#include <chrono>
++
++#if defined(__APPLE__) && defined(ENABLE_LIBRETRO) && !defined(ENABLE_VULKAN) && !defined(ENABLE_OPENGL)
++#define ARMSX2_LIBRETRO_METAL 1
++
++namespace MTLLibretro
++{
++	/// True while the Metal device presents to a libretro frontend.
++	extern bool Active;
++
++	struct Frame
++	{
++		void* command_buffer = nullptr; ///< Retained id<MTLCommandBuffer> that writes the pixels.
++		void* buffer = nullptr; ///< Retained id<MTLBuffer> that holds them.
++		u32 width = 0;
++		u32 height = 0;
++		u32 pitch = 0;
++	};
++
++	/// GS thread, once a vsync (LibretroHandoff.h).
++	void PublishFrame(const Frame& frame);
++	void SkipFrame();
++
++	/// Frontend thread. A frame taken has to go through ReleaseFrame.
++	bool TakeFrame(Frame* out_frame, std::chrono::milliseconds timeout);
++	/// Waits for the GPU and returns the BGRA8 pixels, or null if the GPU failed.
++	const void* WaitPixels(const Frame& frame);
++	void ReleaseFrame(const Frame& frame);
++
++	void SetPacing(bool enabled);
++	bool IsPacing();
++	void Shutdown();
++} // namespace MTLLibretro
++#endif
+diff --git a/pcsx2/GS/Renderers/Metal/MTLLibretro.mm b/pcsx2/GS/Renderers/Metal/MTLLibretro.mm
+new file mode 100644
+index 000000000..92e89d13b
+--- /dev/null
++++ b/pcsx2/GS/Renderers/Metal/MTLLibretro.mm
+@@ -0,0 +1,76 @@
++// SPDX-FileCopyrightText: 2026 retroGame
++// SPDX-License-Identifier: GPL-3.0+
++
++#include "GS/Renderers/Metal/MTLLibretro.h"
++
++#ifdef ARMSX2_LIBRETRO_METAL
++
++#include "GS/Renderers/Common/LibretroHandoff.h"
++#include "common/Console.h"
++
++#include <Metal/Metal.h>
++
++namespace MTLLibretro
++{
++	bool Active = false;
++
++	static LibretroHandoff<Frame> s_handoff;
++
++	void PublishFrame(const Frame& frame)
++	{
++		s_handoff.Arrive(&frame, ReleaseFrame);
++	}
++
++	void SkipFrame()
++	{
++		s_handoff.Arrive(nullptr, ReleaseFrame);
++	}
++
++	bool TakeFrame(Frame* out_frame, std::chrono::milliseconds timeout)
++	{
++		return s_handoff.Take(out_frame, timeout);
++	}
++
++	const void* WaitPixels(const Frame& frame)
++	{ @autoreleasepool {
++		id<MTLCommandBuffer> cmdbuf = (__bridge id<MTLCommandBuffer>)frame.command_buffer;
++		[cmdbuf waitUntilCompleted];
++		if ([cmdbuf status] == MTLCommandBufferStatusError)
++		{
++			static u32 s_errors = 0;
++			if (s_errors++ < 5)
++				Console.Error("Metal: the GPU failed on a frame: %s", [[[cmdbuf error] localizedDescription] UTF8String]);
++			return nullptr;
++		}
++		return [(__bridge id<MTLBuffer>)frame.buffer contents];
++	}}
++
++	void ReleaseFrame(const Frame& frame)
++	{ @autoreleasepool {
++		if (frame.command_buffer)
++			CFRelease(frame.command_buffer);
++		if (frame.buffer)
++			CFRelease(frame.buffer);
++	}}
++
++	void SetPacing(bool enabled)
++	{
++		s_handoff.SetPacing(enabled);
++	}
++
++	bool IsPacing()
++	{
++		return s_handoff.IsPacing();
++	}
++
++	void Shutdown()
++	{
++		Frame frame;
++		SetPacing(false);
++		if (s_handoff.Take(&frame, std::chrono::milliseconds(0)))
++			ReleaseFrame(frame);
++		s_handoff.Reset();
++	}
++} // namespace MTLLibretro
++
++#endif
+diff --git a/pcsx2/GS/Renderers/SW/GSDrawScanlineCodeGenerator.arm64.cpp b/pcsx2/GS/Renderers/SW/GSDrawScanlineCodeGenerator.arm64.cpp
+index 1408881a5..7e7d0dab9 100644
+--- a/pcsx2/GS/Renderers/SW/GSDrawScanlineCodeGenerator.arm64.cpp
++++ b/pcsx2/GS/Renderers/SW/GSDrawScanlineCodeGenerator.arm64.cpp
+@@ -20,7 +20,7 @@
+ #ifdef __APPLE__
+ #include <TargetConditionals.h>
+ #endif
+-#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++#if defined(__APPLE__) && TARGET_OS_IPHONE
+ #include "common/Darwin/DarwinMisc.h"
+ static void* gsGetWritableCodePtr(void* rx_ptr)
+ {
+diff --git a/pcsx2/GS/Renderers/SW/GSSetupPrimCodeGenerator.arm64.cpp b/pcsx2/GS/Renderers/SW/GSSetupPrimCodeGenerator.arm64.cpp
+index b8971dfb2..79be2fd5d 100644
+--- a/pcsx2/GS/Renderers/SW/GSSetupPrimCodeGenerator.arm64.cpp
++++ b/pcsx2/GS/Renderers/SW/GSSetupPrimCodeGenerator.arm64.cpp
+@@ -18,7 +18,7 @@
+ #ifdef __APPLE__
+ #include <TargetConditionals.h>
+ #endif
+-#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++#if defined(__APPLE__) && TARGET_OS_IPHONE
+ #include "common/Darwin/DarwinMisc.h"
+ static void* gsGetWritableCodePtr(void* rx_ptr)
+ {
+diff --git a/pcsx2/Host.cpp b/pcsx2/Host.cpp
+index a804bee02..01723ec61 100644
+--- a/pcsx2/Host.cpp
++++ b/pcsx2/Host.cpp
+@@ -427,14 +427,14 @@ SettingsInterface* Host::Internal::GetAutoTuneSettingsLayer()
+ 
+ void Host::Internal::SetBaseSettingsLayer(SettingsInterface* sif)
+ {
+-	pxAssertRel(s_layered_settings_interface.GetLayer(LayeredSettingsInterface::LAYER_BASE) == nullptr,
++	pxAssertRel(!sif || s_layered_settings_interface.GetLayer(LayeredSettingsInterface::LAYER_BASE) == nullptr,
+ 		"Base layer has already been set");
+ 	s_layered_settings_interface.SetLayer(LayeredSettingsInterface::LAYER_BASE, sif);
+ }
+ 
+ void Host::Internal::SetSecretsSettingsLayer(SettingsInterface* sif)
+ {
+-	pxAssertRel(s_layered_settings_interface.GetLayer(LayeredSettingsInterface::LAYER_SECRETS) == nullptr,
++	pxAssertRel(!sif || s_layered_settings_interface.GetLayer(LayeredSettingsInterface::LAYER_SECRETS) == nullptr,
+ 		"Secrets layer has already been set");
+ 	s_layered_settings_interface.SetLayer(LayeredSettingsInterface::LAYER_SECRETS, sif);
+ }
+diff --git a/pcsx2/Memory.cpp b/pcsx2/Memory.cpp
+index a94866c0c..429eb0523 100644
+--- a/pcsx2/Memory.cpp
++++ b/pcsx2/Memory.cpp
+@@ -141,7 +141,7 @@ bool SysMemory::AllocateMemoryMap()
+ 	}
+ 
+ 	Console.WriteLn("@@MAC_MEMMAP@@ code_area_begin size=%zu", static_cast<size_t>(HostMemoryMap::CodeSize));
+-#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++#if defined(__APPLE__) && TARGET_OS_IPHONE
+ 	// [iOS] Code is allocated separately via DarwinMisc dual-mapping (W^X RW/RX aliases),
+ 	// not through SharedMemoryMappingArea. iOS rejects PROT_NONE MAP_JIT and MAP_FIXED+MAP_JIT,
+ 	// so the generic SharedMemoryMappingArea code path is unusable here.
+@@ -290,7 +290,7 @@ void SysMemory::ReleaseMemoryMap()
+ {
+ 	if (s_code_memory)
+ 	{
+-#if defined(__APPLE__) && TARGET_OS_IPHONE && !TARGET_OS_SIMULATOR
++#if defined(__APPLE__) && TARGET_OS_IPHONE
+ 		DarwinMisc::MunmapCodeDualMap(s_code_memory, HostMemoryMap::CodeSize);
+ #else
+ 		if (s_code_mapping_area)

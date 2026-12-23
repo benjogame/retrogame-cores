@@ -150,7 +150,7 @@
   "timeout": 150
  },
  {
-  "name": "play",
+  "name": "play", "runner": "macos-15-intel",
   "owner": "jpd002",
   "repo": "Play-",
   "commit": "c15873b58aeaa6ae6dd0e2886b6d4804afa9c76d",
@@ -158,6 +158,20 @@
   "cmake": "-DCMAKE_TOOLCHAIN_FILE=deps/Dependencies/cmake-ios/ios.cmake -DTARGET_IOS=ON -DBUILD_PLAY=OFF -DBUILD_TESTS=OFF -DBUILD_LIBRETRO_CORE=ON",
   "generator": "Xcode",
   "target": "play_libretro",
+  "timeout": 120
+ },
+ {
+  "name": "armsx2",
+  "owner": "ARMSX2",
+  "repo": "ARMSX2",
+  "commit": "6a76ea30835cffca5dfb48db3e3da322c29988e5",
+  "dir": "build",
+  "cmake": "-G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_SYSTEM_PROCESSOR=arm64 -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.4 -DIOS=ON -DCMAKE_PREFIX_PATH=$PWD/src/.deps -DCMAKE_FIND_ROOT_PATH=$PWD/src/.deps -DENABLE_LIBRETRO=ON -DENABLE_QT_UI=OFF -DENABLE_SDL_FRONTEND=OFF -DENABLE_GSRUNNER=OFF -DENABLE_TESTS=OFF -DENABLE_RECOMPILER_TEST_HOOKS=OFF -DENABLE_SETCAP=OFF -DUSE_BACKTRACE=OFF -DUSE_VULKAN=OFF -DUSE_OPENGL=OFF -DX11_API=OFF -DWAYLAND_API=OFF -DDISABLE_ADVANCE_SIMD=TRUE -DCMAKE_DISABLE_PRECOMPILE_HEADERS=ON -DCMAKE_MACOSX_BUNDLE=OFF",
+  "target": "armsx2_libretro",
+  "outdir": "pcsx2-libretro",
+  "assets": "bin/resources",
+  "assetsName": "pcsx2/resources",
+  "brew": "ninja",
   "timeout": 120
  },
  {

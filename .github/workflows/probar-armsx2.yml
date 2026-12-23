@@ -1,0 +1,101 @@
+# Prueba ARMSX2 (PS2) sin el iPad ni la BIOS de Sony: lo compila para el simulador de iPad, le niega la memoria
+# ejecutable como hace iPadOS 26 (solo vale la que entrega la app) y arranca la ROM propia de ci/pruebas/ps2rom.
+# Los fps salen del Mac virtual de GitHub: sirven para comparar cambios entre sí, no para predecir la velocidad del iPad.
+name: Probar ARMSX2
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['ci/patches/armsx2.*', 'ci/pruebas/ps2rom/**', '.github/workflows/probar-armsx2.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rom:
+    name: ROM de prueba
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          mkdir out
+          docker run --rm -v "$PWD/ci/pruebas/ps2rom:/s:ro" -v "$PWD/out:/o" ps2dev/ps2dev:latest sh /s/compilar.sh /o
+          sudo chown -R "$USER" out
+          python3 ci/pruebas/ps2rom/armar.py out/rom.raw out/rgbios.bin
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: rom-ps2, path: out }
+
+  simulador:
+    name: Simulador
+    needs: rom
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: rom-ps2, path: rom }
+      - name: Compilar ARMSX2 para el simulador
+        run: |
+          set -e
+          COMMIT=$(python3 -c 'import json; print(next(c["commit"] for c in json.load(open("ci/cores.json")) if c["name"] == "armsx2"))')
+          OPCIONES=$(python3 -c 'import json; print(next(c["cmake"] for c in json.load(open("ci/cores.json")) if c["name"] == "armsx2"))')
+          git clone -q --filter=blob:none https://github.com/ARMSX2/ARMSX2.git src
+          git -C src checkout -q "$COMMIT"
+          git -C src submodule update -q --init --recursive --depth 1
+          which ninja || brew install -q ninja
+          PLATAFORMA=iphonesimulator sh ci/patches/armsx2.sh src
+          eval "cmake -S src -B build -DCMAKE_BUILD_TYPE=Release $OPCIONES -DCMAKE_OSX_SYSROOT=iphonesimulator" > cmake.log 2>&1 || { tail -60 cmake.log; exit 1; }
+          cmake --build build --target armsx2_libretro -- -k 20 > build.log 2>&1 || { grep -A6 "error:" build.log | head -150; tail -20 build.log; exit 1; }
+          cp "$(find build -name 'armsx2_libretro*.dylib' | head -1)" armsx2_libretro.dylib
+          CC="xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.4 -O1 -g"
+          LR=$(dirname "$(find src -name libretro.h | head -1)")
+          $CC -fobjc-arc -I"$LR" ci/pruebas/banco.c ci/pruebas/banco_ios.m -o banco \
+            -framework Foundation -framework OpenGLES -framework CoreVideo -framework CoreFoundation
+          $CC -dynamiclib ci/pruebas/regla_ios26.c -o regla_ios26.dylib
+          codesign -f -s - banco regla_ios26.dylib armsx2_libretro.dylib
+      - name: Probar en el simulador
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          print([x["udid"] for r in sorted(d) if "iOS" in r for x in d[r] if "iPad" in x["name"]][-1])')
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b | tail -1
+          sysctl -n machdep.cpu.brand_string
+          export SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$PWD/regla_ios26.dylib"
+          FALLOS=0
+          probar() { # nombre, segundos, opciones…
+            NOMBRE=$1; SEG=$2; shift 2
+            R="$PWD/resultados/$NOMBRE"
+            mkdir -p "$R/sys/pcsx2/bios"
+            cp -r src/bin/resources "$R/sys/pcsx2/"; cp rom/rgbios.bin "$R/sys/pcsx2/bios/"
+            echo "=== $NOMBRE"
+            SIMCTL_CHILD_SIN_DESCARGAR=1 SIMCTL_CHILD_ESTADO=1 SIMCTL_CHILD_RONDAS=${RONDAS:-1} perl -e 'alarm 180; exec @ARGV' xcrun simctl spawn "$UDID" "$PWD/banco" "$PWD/armsx2_libretro.dylib" \
+              "$PWD/rom/rom.elf" "$R" "$SEG" "$@" > "$R/salida.txt" 2>&1
+            RC=$?
+            rm -rf "$R/sys"
+            grep -v "Invalid binding" "$R/salida.txt" | tail -40 | cut -c1-240
+            echo "código de salida: $RC"
+            [ $RC = 0 ] || FALLOS=$((FALLOS + 1))
+          }
+          probar metal 15 armsx2_renderer=Metal
+          probar metal-2x 10 armsx2_renderer=Metal armsx2_upscale=2x
+          probar metal-3x 10 armsx2_renderer=Metal armsx2_upscale=3x
+          probar software 10 armsx2_renderer=Software
+          RONDAS=3 probar abrir-tres-veces 8 armsx2_renderer=Metal
+          for f in $(find resultados -name '*.ppm'); do sips -s format png "$f" --out "${f%.ppm}.png" >/dev/null 2>&1 && rm "$f"; done
+          # Miniaturas dentro del registro, para verlas sin descargar los resultados.
+          for n in metal metal-3x software abrir-tres-veces; do
+            f=$(ls resultados/$n/captura-*.png 2>/dev/null | tail -1); [ -n "$f" ] || continue
+            sips -s format jpeg -s formatOptions 60 -Z 480 "$f" --out mini.jpg >/dev/null 2>&1
+            echo "MINIATURA $n $(base64 -i mini.jpg | tr -d '\n')"
+          done
+          cp ~/Library/Logs/DiagnosticReports/banco* resultados/ 2>/dev/null
+          cp ~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs/CrashReporter/banco* resultados/ 2>/dev/null
+          echo "Pruebas que fallaron: $FALLOS"
+          [ $FALLOS = 0 ]
+        shell: bash --noprofile --norc {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: resultados-armsx2, path: resultados }

@@ -1,0 +1,110 @@
+# Prueba Play! (PS2) sin el iPad: lo compila para el simulador de iPad (arm64, mismo código que en el iPad),
+# le niega la memoria ejecutable como hace iPadOS 26 y arranca programas libres de PS2 hechos con ps2sdk.
+# Los fps salen del procesador del Mac de GitHub (M1 virtual) y con gráficos por software: sirven para comparar
+# cambios entre sí, no para predecir la velocidad exacta en un iPad M2.
+name: Probar PS2
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['ci/patches/play.*', 'ci/pruebas/ps2/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  juegos:
+    name: Programas de PS2
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar con ps2sdk
+        run: |
+          set -e
+          mkdir -p out
+          docker run --rm -v "$PWD:/w" ps2dev/ps2dev:latest sh -ec '
+            apk add --no-cache make >/dev/null
+            cp -r /usr/local/ps2dev/ps2sdk/samples /tmp/s; cp -r /w/ci/pruebas/ps2 /tmp/s/autoprueba
+            for d in autoprueba draw/vu1 draw/texture; do make -C /tmp/s/$d; done
+            cp /tmp/s/autoprueba/rgtest.elf /tmp/s/draw/vu1/vu1.elf /tmp/s/draw/texture/texture.elf /w/out/'
+          sudo apt-get install -y -qq genisoimage >/dev/null
+          mkdir iso; cp out/vu1.elf iso/RGTE_000.01
+          printf 'BOOT2 = cdrom0:\\RGTE_000.01;1\r\nVER = 1.00\r\nVMODE = NTSC\r\n' > iso/SYSTEM.CNF
+          sudo genisoimage -quiet -o out/vu1.iso iso
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: juegos-ps2, path: out }
+
+  simulador:
+    name: Simulador (${{ matrix.variante }})
+    needs: juegos
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # «anterior» es el parche de la compilación 37 de la app: debe cerrarse, y así se sabe que la prueba detecta el fallo.
+        variante: [actual, anterior]
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/download-artifact@v4
+        with: { name: juegos-ps2, path: juegos }
+      - name: Compilar Play! para el simulador
+        run: |
+          set -e
+          COMMIT=$(python3 -c 'import json; print(next(c["commit"] for c in json.load(open("ci/cores.json")) if c["name"] == "play"))')
+          git clone -q --filter=blob:none https://github.com/jpd002/Play-.git src
+          git -C src checkout -q "$COMMIT"
+          git -C src submodule update -q --init --recursive --depth 1 || git -C src submodule update -q --init --recursive
+          if [ "${{ matrix.variante }}" = anterior ]; then git show 1ea8201:ci/patches/play.py > ci/patches/play.py; fi
+          sh ci/patches/play.sh src
+          which ninja || brew install -q ninja
+          cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT=iphonesimulator \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=17.0 -DTARGET_IOS=ON \
+            -DBUILD_PLAY=OFF -DBUILD_TESTS=OFF -DBUILD_LIBRETRO_CORE=ON > cmake.log 2>&1 || { tail -40 cmake.log; exit 1; }
+          cmake --build build --target play_libretro > build.log 2>&1 || { grep -A5 "error:" build.log | head -60; tail -20 build.log; exit 1; }
+          cp "$(find build -name 'play_libretro*.dylib' | head -1)" play_libretro.dylib
+          CC="xcrun -sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 -O1 -g"
+          $CC -fobjc-arc -Isrc/Source/ui_libretro/ext ci/pruebas/banco.c ci/pruebas/banco_ios.m -o banco \
+            -framework Foundation -framework OpenGLES -framework CoreVideo -framework CoreFoundation
+          $CC -dynamiclib ci/pruebas/regla_ios26.c -o regla_ios26.dylib
+          codesign -f -s - banco regla_ios26.dylib play_libretro.dylib
+      - name: Probar en el simulador
+        run: |
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          d = json.load(sys.stdin)["devices"]
+          print([x["udid"] for r in sorted(d) if "iOS" in r for x in d[r] if "iPad" in x["name"]][-1])')
+          xcrun simctl boot "$UDID"; xcrun simctl bootstatus "$UDID" -b | tail -1
+          sysctl -n machdep.cpu.brand_string
+          export SIMCTL_CHILD_DYLD_INSERT_LIBRARIES="$PWD/regla_ios26.dylib"
+          FALLOS=0; CIERRES=0
+          probar() { # nombre, archivo, segundos, opciones…
+            NOMBRE=$1; JUEGO=$2; SEG=$3; shift 3
+            mkdir -p "resultados/$NOMBRE"
+            echo "=== $NOMBRE"
+            SIMCTL_CHILD_RONDAS=${RONDAS:-1} perl -e 'alarm 150; exec @ARGV' xcrun simctl spawn "$UDID" "$PWD/banco" "$PWD/play_libretro.dylib" "$PWD/juegos/$JUEGO" \
+              "$PWD/resultados/$NOMBRE" "$SEG" "$@" > "resultados/$NOMBRE/salida.txt" 2>&1
+            RC=$?
+            grep -v "^LIBRETRO\|InitializeImpl" "resultados/$NOMBRE/salida.txt" | tail -40
+            echo "código de salida: $RC"
+            [ $RC = 0 ] || FALLOS=$((FALLOS + 1))
+            # 2 a 6 son errores del propio banco o del juego; lo demás es que el emulador se cerró.
+            if [ $RC = 1 ] || [ $RC -gt 6 ]; then CIERRES=$((CIERRES + 1)); fi
+          }
+          probar autoprueba rgtest.elf 15
+          probar vu1 vu1.elf 12
+          probar textura texture.elf 8
+          RONDAS=2 probar disco-iso vu1.iso 8
+          probar resolucion-2x vu1.elf 8 play_res_multi=2x
+          for f in $(find resultados -name '*.ppm'); do sips -s format png "$f" --out "${f%.ppm}.png" >/dev/null 2>&1 && rm "$f"; done
+          cp ~/Library/Logs/DiagnosticReports/banco* resultados/ 2>/dev/null
+          cp ~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs/CrashReporter/banco* resultados/ 2>/dev/null
+          echo "Programas que fallaron: $FALLOS (cierres del emulador: $CIERRES)"
+          if [ "${{ matrix.variante }}" = anterior ]; then [ $CIERRES -gt 0 ]; else [ $FALLOS = 0 ]; fi
+        shell: bash --noprofile --norc {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'resultados-${{ matrix.variante }}', path: resultados }
