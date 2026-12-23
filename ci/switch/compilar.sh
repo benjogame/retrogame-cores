@@ -4,6 +4,12 @@ set -e -o pipefail
 SDK=$1; SRC=$2; OUT=$3; AQUI=$(cd "$(dirname "$0")" && pwd)
 if [ "$SDK" = iphoneos ]; then RID=ios-arm64; TGT=arm64-apple-ios17.0; PLAT=iPhoneOS; SLICE=ios-arm64; MVK=ios
 else RID=iossimulator-arm64; TGT=arm64-apple-ios17.0-simulator; PLAT=iPhoneSimulator; SLICE=ios-arm64_x86_64-simulator; MVK=all; fi # el paquete «ios» no trae el simulador
+# Solo simulador: su GPU no admite «vertex input binding stride» dinámico y MoltenVK rechaza todas las pipelines (pantalla negra).
+if [ "$SDK" = iphonesimulator ]; then
+  V="$SRC/src/Ryujinx.Graphics.Vulkan/VulkanRenderer.cs"
+  sed -i '' 's/bool isDynamicStateSupported = OperatingSystem/bool isDynamicStateSupported = false \&\& OperatingSystem/' "$V"
+  grep -q 'isDynamicStateSupported = false &&' "$V"
+fi
 (cd "$SRC" && dotnet publish -c Release -r $RID -p:RuntimeIdentifiers=$RID -p:ExtraDefineConstants=DISABLE_UPDATER \
   src/Ryujinx.Headless.SDL2 --self-contained true -v:m > publish.log 2>&1) || { grep -v warning "$SRC/publish.log" | tail -60; exit 1; }
 LIB=$(find "$SRC/src/Ryujinx.Headless.SDL2/bin/Release" -path "*$RID*" -name 'Ryujinx.Headless.SDL2.dylib' -not -path '*dSYM*' | head -1)

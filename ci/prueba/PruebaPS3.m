@@ -26,8 +26,9 @@ static void encontrado(void *u, const rpcs3_ios_game_info *g) {
 @implementation AppDelegate
 - (void)arrancar:(CAMetalLayer *)capa {
     NSFileManager *fm = NSFileManager.defaultManager;
-    NSString *datos = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/RPCS3"];
-    NSString *cache = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/RPCS3"];
+    // El motor crea antes una carpeta «rpcs3»; en el simulador «RPCS3» choca con ella.
+    NSString *datos = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/PS3"];
+    NSString *cache = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches/PS3"];
     for (NSString *d in @[datos, cache]) [fm createDirectoryAtPath:d withIntermediateDirectories:YES attributes:nil error:nil];
     rpcs3_ios_config c = { .abi_version = RPCS3_IOS_ABI_VERSION, .struct_size = sizeof c,
         .application_support_path = datos.UTF8String, .cache_path = cache.UTF8String,

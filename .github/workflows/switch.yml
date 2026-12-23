@@ -63,7 +63,7 @@ jobs:
           bash recetas/ci/switch/compilar.sh "$SDK" "$PWD/melonx" "$PWD/salida"
           gh release view motor-switch -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create motor-switch -R "$GITHUB_REPOSITORY" --prerelease --title "Motor Switch (MeloNX) en pruebas" \
-              --notes "MeloNX (AGPL-3.0) compilado sin cambios desde $MELONX_REPO ($MELONX_COMMIT). En pruebas. No incluye claves, firmware ni juegos." || true
+              --notes "MeloNX (AGPL-3.0) compilado sin cambios desde $MELONX_REPO ($MELONX_COMMIT). La versión del simulador lleva un ajuste (ver ci/switch/compilar.sh). En pruebas. No incluye claves, firmware ni juegos." || true
           gh release upload motor-switch "salida/switch-$SDK.zip" --clobber -R "$GITHUB_REPOSITORY"
       # Se prueba en el mismo Mac: así no hay que esperar turno para otro.
       - uses: actions/download-artifact@v4
