@@ -6,7 +6,7 @@ name: Probar PS Vita
 on:
   push:
     branches: ['claude/project-thread-uz15q5']
-    paths: ['ci/patches/vita3k.*', 'ci/pruebas/vita/**', 'ci/bench/bench.cpp', 'ci/bench/medir-vita.sh', '.github/workflows/probar-vita.yml']
+    paths: ['ci/pruebas/vita/**', 'ci/bench/bench.cpp', 'ci/bench/medir-vita.sh']
   workflow_dispatch:
 
 permissions:
