@@ -161,7 +161,7 @@
   "timeout": 120
  },
  {
-  "name": "armsx2", "runner": "macos-15-intel",
+  "name": "armsx2",
   "owner": "ARMSX2",
   "repo": "ARMSX2",
   "commit": "6a76ea30835cffca5dfb48db3e3da322c29988e5",
