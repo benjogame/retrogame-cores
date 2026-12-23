@@ -71,7 +71,7 @@ jobs:
             mkdir -p "$R/sys/pcsx2/bios"
             cp -r src/bin/resources "$R/sys/pcsx2/"; cp rom/rgbios.bin "$R/sys/pcsx2/bios/"
             echo "=== $NOMBRE"
-            SIMCTL_CHILD_RONDAS=${RONDAS:-1} perl -e 'alarm 180; exec @ARGV' xcrun simctl spawn "$UDID" "$PWD/banco" "$PWD/armsx2_libretro.dylib" \
+            SIMCTL_CHILD_SIN_DESCARGAR=1 SIMCTL_CHILD_RONDAS=${RONDAS:-1} perl -e 'alarm 180; exec @ARGV' xcrun simctl spawn "$UDID" "$PWD/banco" "$PWD/armsx2_libretro.dylib" \
               "$PWD/rom/rom.elf" "$R" "$SEG" "$@" > "$R/salida.txt" 2>&1
             RC=$?
             rm -rf "$R/sys"
@@ -83,8 +83,14 @@ jobs:
           probar metal-2x 10 armsx2_renderer=Metal armsx2_upscale=2x
           probar metal-3x 10 armsx2_renderer=Metal armsx2_upscale=3x
           probar software 10 armsx2_renderer=Software
-          RONDAS=2 probar abrir-dos-veces 8 armsx2_renderer=Metal
+          RONDAS=3 probar abrir-tres-veces 8 armsx2_renderer=Metal
           for f in $(find resultados -name '*.ppm'); do sips -s format png "$f" --out "${f%.ppm}.png" >/dev/null 2>&1 && rm "$f"; done
+          # Miniaturas dentro del registro, para verlas sin descargar los resultados.
+          for n in metal metal-3x software abrir-tres-veces; do
+            f=$(ls resultados/$n/captura-*.png 2>/dev/null | tail -1); [ -n "$f" ] || continue
+            sips -s format jpeg -s formatOptions 60 -Z 480 "$f" --out mini.jpg >/dev/null 2>&1
+            echo "MINIATURA $n $(base64 -i mini.jpg | tr -d '\n')"
+          done
           cp ~/Library/Logs/DiagnosticReports/banco* resultados/ 2>/dev/null
           cp ~/Library/Developer/CoreSimulator/Devices/$UDID/data/Library/Logs/CrashReporter/banco* resultados/ 2>/dev/null
           echo "Pruebas que fallaron: $FALLOS"

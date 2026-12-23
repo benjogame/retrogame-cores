@@ -179,13 +179,15 @@ static void *emu_thread(void *arg) {
         g_hw.context_reset();
     }
     double t0 = now(), c0 = cpu(), last = t0, next = 1, worst = 0;
+    unsigned long counted = 0;
     int frames = 0, total = 0, n = 0, lit = 0;
     unsigned iterations = 0, errors = 0;
     while (now() - t0 < g_secs) {
         if (g_hw_on) plat_gl_make_current();
         double f0 = now(); core.run(); double f1 = now();
         if (total > 60 && f1 - f0 > worst) worst = f1 - f0;
-        frames++; total++;
+        // Solo cuentan las imágenes nuevas: algunos núcleos repiten la anterior si aún no hay otra.
+        frames = (int)(g_shown - counted); total++;
         if (f1 - t0 < next) continue;
         const uint32_t *ram = core.mem_size(RETRO_MEMORY_SYSTEM_RAM) > 0xF0010 ? core.mem_data(RETRO_MEMORY_SYSTEM_RAM) : NULL;
         char extra[96] = "";
@@ -195,11 +197,11 @@ static void *emu_thread(void *arg) {
         }
         printf("t=%4.1f s  %6.1f fps (%3.0f %% de la velocidad de una PS2)%s\n", f1 - t0, frames / (f1 - last), 100 * frames / (f1 - last) / 60, extra);
         if (n < 8) { int l = shot(g_out, n++); if (l > lit) lit = l; }
-        last = now(); frames = 0; next = last - t0 + 2;
+        last = now(); counted = g_shown; next = last - t0 + 2;
     }
     double dt = now() - t0;
     printf("RESULTADO fotogramas=%d imágenes=%lu tamaño=%ux%u media=%.1f fps peor=%.1f ms CPU=%.0f%% imagen=%d%% audio=%lu JIT=%zu KB errores=%u\n",
-           total, g_shown, g_w, g_h, total / dt, worst * 1000, 100 * (cpu() - c0) / dt, lit, g_audio, g_jit >> 10, errors);
+           total, g_shown, g_w, g_h, g_shown / dt, worst * 1000, 100 * (cpu() - c0) / dt, lit, g_audio, g_jit >> 10, errors);
     g_result = errors ? 6 : 0;
     if (g_hw_on) { plat_gl_make_current(); if (g_hw.context_destroy) g_hw.context_destroy(); }
     return NULL;
@@ -215,6 +217,8 @@ int main(int argc, char **argv) {
     for (int i = 5; i < argc; i++) { char *eq = strchr(argv[i], '='); if (eq) { *eq = 0; set_opt(argv[i], eq + 1, true); } }
     int rounds = getenv("RONDAS") ? atoi(getenv("RONDAS")) : 1;
     for (int r = 0; r < rounds; r++) {
+        // Como en iPadOS: una biblioteca con clases de Objective-C no se descarga entre partidas.
+        if (getenv("SIN_DESCARGAR")) dlopen(argv[1], RTLD_NOW);
         if (!open_core(argv[1])) return 3;
         core.set_env(cb_env); core.set_video(cb_video); core.set_audio(cb_audio); core.set_audio_batch(cb_audio_batch);
         core.set_poll(cb_poll); core.set_state(cb_state);

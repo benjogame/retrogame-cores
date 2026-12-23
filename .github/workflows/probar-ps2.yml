@@ -7,7 +7,7 @@ name: Probar PS2
 on:
   push:
     branches: [main, 'claude/**']
-    paths: ['ci/patches/play.*', 'ci/pruebas/ps2/**', 'ci/pruebas/banco*']
+    paths: ['ci/patches/play.*', 'ci/pruebas/ps2/**']
   workflow_dispatch:
 
 permissions:
