@@ -9,5 +9,6 @@ mkdir -p "$OUT"
 R=$?
 grep -a "RGVITA\|\[VITA\]" "$OUT/registro.txt" | tail -40
 if [ $R -ne 0 ]; then echo "FALLO ($R)"; tail -60 "$OUT/registro.txt"; fi
+for f in "$OUT"/*.ppm; do [ -f "$f" ] && python3 "$(dirname "$0")/captura-log.py" "$f"; done
 rm -rf "$OUT/sys"
 exit $R

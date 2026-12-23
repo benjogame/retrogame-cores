@@ -1,14 +1,17 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index f6c5de4b..df1efe75 100644
+index f6c5de4b..b200e897 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -19,7 +19,11 @@ include("external/dynarmic/CMakeModules/DetectArchitecture.cmake")
+@@ -19,7 +19,14 @@ include("external/dynarmic/CMakeModules/DetectArchitecture.cmake")
  set(CMAKE_CXX_STANDARD 23)
  set(CMAKE_CXX_STANDARD_REQUIRED ON)
  set(CMAKE_CXX_EXTENSIONS OFF)
 -set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3)
 +if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
 +	set(IOS 1)
++	# Cross-compiling: only the SDK, the sources and what is built here are searched, not Homebrew's macOS libraries
++	list(APPEND CMAKE_FIND_ROOT_PATH "${CMAKE_SOURCE_DIR}" "${CMAKE_BINARY_DIR}")
++	set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
 +else()
 +	set(CMAKE_OSX_DEPLOYMENT_TARGET 13.3)
 +endif()

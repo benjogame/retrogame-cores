@@ -71,7 +71,7 @@ jobs:
               cmake --build "src/${{ matrix.core.dir }}" --target ${{ matrix.core.target }} --config Release -- CODE_SIGNING_ALLOWED=NO -jobs $JOBS
             else
               cmake -S src -B "src/${{ matrix.core.dir }}" -DCMAKE_BUILD_TYPE=Release ${{ matrix.core.cmake }}
-              cmake --build "src/${{ matrix.core.dir }}" --target ${{ matrix.core.target }} --config Release -j $JOBS
+              cmake --build "src/${{ matrix.core.dir }}" --target ${{ matrix.core.target }} --config Release -j $JOBS ${{ matrix.core.brew == 'ninja' && '-- -k 0' || '' }}
             fi
           else
             make -C "src/${{ matrix.core.dir }}" -f ${{ matrix.core.makefile }} platform=ios-arm64 -j $JOBS
@@ -117,7 +117,7 @@ jobs:
   manifiesto:
     needs: [plan, cores]
     # Las ramas de prueba dejan su emulador guardado, pero no cambian la lista que usa la app.
-    if: always() && needs.plan.result == 'success' && (github.ref_name == 'main' || github.ref_name == 'claude/project-thread-288b9j')
+    if: always() && needs.plan.result == 'success' && (github.ref_name == 'main' || github.ref_name == 'claude/project-thread-288b9j' || github.ref_name == 'claude/project-thread-uz15q5')
     runs-on: ubuntu-latest
     steps:
       - name: Publicar manifest.json
