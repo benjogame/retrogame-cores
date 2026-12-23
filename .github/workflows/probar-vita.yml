@@ -90,11 +90,22 @@ jobs:
             curl -fsSL "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar" -o mvk.tar
             mkdir -p mvk && tar -xf mvk.tar -C mvk
             cp "$(find mvk -name libMoltenVK.dylib | head -1)" libMoltenVK.dylib
-            VK=./libMoltenVK.dylib; N=2400
+            VK=./libMoltenVK.dylib; N=1200
           fi
           clang++ -std=c++17 -O2 -Iout/include ci/bench/bench.cpp -o bench -ldl
           set -o pipefail
           sh ci/bench/medir-vita.sh out/vita3k_libretro.${{ matrix.ext }} "$VK" vpk/Prueba-PSVita.vpk shots $N | tee medida.txt
+      # La imagen del Mac salía casi negra: qué ajuste la cambia.
+      - name: Comparar ajustes
+        if: runner.os == 'macOS'
+        run: |
+          probar() { n=$1; shift; echo "=== $n"; sh ci/bench/medir-vita.sh out/vita3k_libretro.dylib ./libMoltenVK.dylib vpk/Prueba-PSVita.vpk "shots/$n" 900 "$@" || true; }
+          MVK_CONFIG_FULL_IMAGE_VIEW_SWIZZLE=1 probar swizzle
+          MVK_CONFIG_USE_METAL_ARGUMENT_BUFFERS=0 probar sin-argbuf
+          probar sin-mascara --set vita3k_disable_mask_bit=enabled
+          probar sin-mapeo --set vita3k_memory_mapping=disabled
+          probar precisa --set vita3k_high_accuracy=enabled
+          probar sin-async --set vita3k_async_pipeline=disabled
       - name: Informe de cierre
         if: failure() && runner.os == 'macOS'
         run: sleep 8; head -c 12000 ~/Library/Logs/DiagnosticReports/bench*.ips || true

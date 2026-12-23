@@ -17,6 +17,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include <dlfcn.h>
 #include <sys/mman.h>
@@ -333,11 +334,13 @@ template <class T> static T sym(void* h, const char* n) {
 int main(int argc, char** argv) {
     if (argc < 3) { fprintf(stderr, "uso: bench <núcleo> <juego> [opciones]\n"); return 2; }
     int frames = 1200, window = 300;
+    bool realtime = false;  // al ritmo de la consola, como la app (si no, lo más rápido posible)
     for (int i = 3; i < argc; i++) {
         std::string a = argv[i], v = i + 1 < argc ? argv[i + 1] : "";
         Touch t{};
         if (a == "--no-jit") g_jit = false;
         else if (a == "--quiet") g_quiet = true;
+        else if (a == "--realtime") realtime = true;
         else if (a == "--vulkan") { g_vk_path = v; i++; }
         else if (a == "--frames") { frames = atoi(v.c_str()); i++; }
         else if (a == "--window") { window = atoi(v.c_str()); i++; }
@@ -371,7 +374,9 @@ int main(int argc, char** argv) {
     double worst_speed = 1e9;
     printf("velocidad real = %.2f fps (%.2f ms por fotograma)\n", fps, 1000 / fps);
     printf("%-14s %9s %9s %9s %9s %10s\n", "fotogramas", "media ms", "p95 ms", "peor ms", "fps", "velocidad");
+    const auto start = Clock::now();
     for (g_frame = 0; g_frame < frames; g_frame++) {
+        if (realtime) std::this_thread::sleep_until(start + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(g_frame / fps)));
         auto a = Clock::now();
         run();
         ms.push_back(std::chrono::duration<double, std::milli>(Clock::now() - a).count());
