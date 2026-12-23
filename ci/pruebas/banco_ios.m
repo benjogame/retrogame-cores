@@ -13,6 +13,7 @@
 static EAGLContext *g_ctx; static GLuint g_fbo;
 static CVPixelBufferRef g_pb; static CVOpenGLESTextureCacheRef g_cache; static CVOpenGLESTextureRef g_tex;
 
+bool plat_gl_accepts(unsigned type) { return type == 4; } // OPENGLES3
 bool plat_gl_create(unsigned w, unsigned h) {
     g_ctx = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
     if (!g_ctx || ![EAGLContext setCurrentContext:g_ctx]) return false;

@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+/// ¿Puede dar este contexto? (enum retro_hw_context_type)
+bool plat_gl_accepts(unsigned context_type);
 bool plat_gl_create(unsigned width, unsigned height);
 void plat_gl_make_current(void);
 uintptr_t plat_gl_framebuffer(void);

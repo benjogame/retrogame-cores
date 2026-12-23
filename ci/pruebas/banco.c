@@ -15,6 +15,7 @@
 
 #define ENV_GET_JIT_CAPABLE 74
 #define ENV_EXEC_MEM_ALLOC 83
+#define ENV_EXEC_MEM_FREE 84
 struct exec_mem_alloc { unsigned version; size_t size; unsigned mode; void *rx, *rw; };
 
 static struct {
@@ -37,8 +38,10 @@ static char g_sys[1024], g_save[1024];
 static struct retro_hw_render_callback g_hw;
 static bool g_hw_on;
 static unsigned g_w, g_h;
+static uint8_t *g_soft; // imagen entregada por el núcleo en memoria (XRGB8888), sin OpenGL
+static size_t g_soft_size;
 static size_t g_jit;
-static unsigned long g_audio;
+static unsigned long g_audio, g_shown;
 static struct { char key[96], value[96]; } g_opts[128];
 static int g_nopts;
 
@@ -89,7 +92,7 @@ static bool cb_env(unsigned cmd, void *data) {
     case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE: *(bool *)data = false; return true;
     case RETRO_ENVIRONMENT_SET_HW_RENDER: {
         struct retro_hw_render_callback *cb = data;
-        if (cb->context_type != RETRO_HW_CONTEXT_OPENGLES3) return false;
+        if (!plat_gl_accepts(cb->context_type)) return false;
         cb->get_current_framebuffer = cb_fb; cb->get_proc_address = cb_proc;
         g_hw = *cb; g_hw_on = true;
         return true;
@@ -98,18 +101,26 @@ static bool cb_env(unsigned cmd, void *data) {
     case ENV_EXEC_MEM_ALLOC: {
         struct exec_mem_alloc *a = data;
         a->mode = 4; a->rx = a->rw = NULL;
+        if (getenv("SIN_JIT")) { a->mode = 0; return !a->size; }
         if (!a->size) return true;
         bool ok = plat_exec_alloc(a->size, &a->rx, &a->rw);
         if (ok) g_jit += a->size;
         fprintf(stderr, "[banco] memoria JIT %s: %zu KB\n", ok ? "concedida" : "rechazada", a->size >> 10);
         return ok;
     }
+    case ENV_EXEC_MEM_FREE: return true; // se recupera toda al cerrar el juego
     default: return false;
     }
 }
 static void cb_video(const void *data, unsigned w, unsigned h, size_t pitch) {
-    (void)pitch;
-    if (data == RETRO_HW_FRAME_BUFFER_VALID && w && h) { plat_gl_finish(); g_w = w; g_h = h; }
+    if (!data || !w || !h) return;
+    if (data == RETRO_HW_FRAME_BUFFER_VALID) plat_gl_finish();
+    else {
+        size_t need = (size_t)w * h * 4;
+        if (need > g_soft_size) { g_soft = realloc(g_soft, need); g_soft_size = need; }
+        for (unsigned y = 0; y < h; y++) memcpy(g_soft + (size_t)y * w * 4, (const uint8_t *)data + y * pitch, (size_t)w * 4);
+    }
+    g_w = w; g_h = h; g_shown++;
 }
 static size_t cb_audio_batch(const int16_t *d, size_t n) { (void)d; g_audio += n; return n; }
 static void cb_audio(int16_t l, int16_t r) { (void)l; (void)r; g_audio++; }
@@ -137,7 +148,11 @@ static bool open_core(const char *path) {
 static int shot(const char *dir, int n) {
     if (!g_w || !g_h) return -1;
     uint8_t *px = malloc((size_t)g_w * g_h * 4);
-    plat_gl_read(px, g_w, g_h);
+    if (g_hw_on) plat_gl_read(px, g_w, g_h);
+    else for (size_t i = 0, n = (size_t)g_w * g_h; i < n; i++) { // BGRX de arriba hacia abajo, a RGBA de abajo hacia arriba
+        const uint8_t *s = g_soft + i * 4; uint8_t *d = px + ((size_t)(g_h - 1 - i / g_w) * g_w + i % g_w) * 4;
+        d[0] = s[2]; d[1] = s[1]; d[2] = s[0]; d[3] = 255;
+    }
     char path[1200]; snprintf(path, sizeof path, "%s/captura-%02d.ppm", dir, n);
     FILE *f = fopen(path, "wb");
     size_t lit = 0;
@@ -167,7 +182,7 @@ static void *emu_thread(void *arg) {
     int frames = 0, total = 0, n = 0, lit = 0;
     unsigned iterations = 0, errors = 0;
     while (now() - t0 < g_secs) {
-        plat_gl_make_current();
+        if (g_hw_on) plat_gl_make_current();
         double f0 = now(); core.run(); double f1 = now();
         if (total > 60 && f1 - f0 > worst) worst = f1 - f0;
         frames++; total++;
@@ -183,8 +198,8 @@ static void *emu_thread(void *arg) {
         last = now(); frames = 0; next = last - t0 + 2;
     }
     double dt = now() - t0;
-    printf("RESULTADO fotogramas=%d media=%.1f fps peor=%.1f ms CPU=%.0f%% imagen=%d%% audio=%lu JIT=%zu KB errores=%u\n",
-           total, total / dt, worst * 1000, 100 * (cpu() - c0) / dt, lit, g_audio, g_jit >> 10, errors);
+    printf("RESULTADO fotogramas=%d imágenes=%lu tamaño=%ux%u media=%.1f fps peor=%.1f ms CPU=%.0f%% imagen=%d%% audio=%lu JIT=%zu KB errores=%u\n",
+           total, g_shown, g_w, g_h, total / dt, worst * 1000, 100 * (cpu() - c0) / dt, lit, g_audio, g_jit >> 10, errors);
     g_result = errors ? 6 : 0;
     if (g_hw_on) { plat_gl_make_current(); if (g_hw.context_destroy) g_hw.context_destroy(); }
     return NULL;
@@ -211,11 +226,11 @@ int main(int argc, char **argv) {
         // Como en la app: la emulación corre en su propio hilo, con 512 KB de pila.
         pthread_t t; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 512 << 10);
         pthread_create(&t, &at, emu_thread, NULL); pthread_join(t, NULL);
-        plat_gl_make_current();
+        if (g_hw_on) plat_gl_make_current();
         core.unload(); core.deinit();
-        plat_gl_destroy(); plat_exec_release();
+        if (g_hw_on) plat_gl_destroy(); plat_exec_release();
         dlclose(core.lib);
-        g_hw_on = false; g_w = g_h = 0; g_jit = 0; g_audio = 0;
+        g_hw_on = false; g_w = g_h = 0; g_jit = 0; g_audio = g_shown = 0;
         if (g_result) return g_result;
         puts("Cerrado sin fallos");
     }

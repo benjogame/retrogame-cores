@@ -87,7 +87,7 @@ index 6db16dce1..9f24dfa2f 100644
      // Call this once before entering JIT code (e.g., in recExecute dispatcher).
      // No-op on non-Legacy modes.
 diff --git a/pcsx2-libretro/Main.cpp b/pcsx2-libretro/Main.cpp
-index 694bf548d..792a73f60 100644
+index 694bf548d..0093966d2 100644
 --- a/pcsx2-libretro/Main.cpp
 +++ b/pcsx2-libretro/Main.cpp
 @@ -71,6 +71,29 @@
@@ -129,7 +129,16 @@ index 694bf548d..792a73f60 100644
  	static std::atomic<bool> s_cpu_thread_initialized{false};
  	static std::atomic<bool> s_context_ready{false};
  	// The CPU thread is in WaitForGLContext() with the GS closed. Under s_cpu_queue_lock, as the changes of
-@@ -1035,6 +1060,8 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
+@@ -280,6 +305,8 @@ bool LibretroCore::InitializeConfig()
+ 		s_base_settings->SetIntValue("EmuCore/GS", "Renderer",
+ 			static_cast<int>(GSRendererType::VK));
+ 		s_base_settings->SetBoolValue("InputSources", "SDL", false);
++		// The frontend picks the renderer; its settings hints are noise on screen.
++		s_base_settings->SetBoolValue("EmuCore", "WarnAboutUnsafeSettings", false);
+ 		// Audio goes out through retro_run pulling the stream ring; the Null
+ 		// backend keeps SPU2 mixing into the ring with no device thread.
+ 		s_base_settings->SetStringValue("SPU2/Output", "Backend", "Null");
+@@ -1035,6 +1062,8 @@ static struct retro_core_option_v2_definition kOptionDefinitions[] = {
  		{{"Vulkan", nullptr}, {"Software", nullptr}, {nullptr, nullptr}}, "Vulkan"},
  #elif defined(ENABLE_OPENGL)
  		{{"OpenGL", nullptr}, {"Software", nullptr}, {nullptr, nullptr}}, "OpenGL"},
@@ -138,7 +147,7 @@ index 694bf548d..792a73f60 100644
  #else
  		{{"Software", nullptr}, {nullptr, nullptr}}, "Software"},
  #endif
-@@ -1178,6 +1205,8 @@ static struct retro_variable kCoreVariables[] = {
+@@ -1178,6 +1207,8 @@ static struct retro_variable kCoreVariables[] = {
  	{"armsx2_renderer", "GS renderer (restart); Vulkan|Software"},
  #elif defined(ENABLE_OPENGL)
  	{"armsx2_renderer", "GS renderer (restart); OpenGL|Software"},
@@ -147,7 +156,7 @@ index 694bf548d..792a73f60 100644
  #else
  	{"armsx2_renderer", "GS renderer (restart); Software"},
  #endif
-@@ -1707,6 +1736,9 @@ static void UpdateFrameLimiter()
+@@ -1707,6 +1738,9 @@ static void UpdateFrameLimiter()
  #endif
  #ifdef ENABLE_OPENGL
  	pacing |= GLLibretro::IsPacing();
@@ -157,7 +166,7 @@ index 694bf548d..792a73f60 100644
  #endif
  	const float fps = VMManager::HasValidVM() ? VMManager::GetFrameRate() : s_frontend_fps;
  	VMManager::SetPacedByFrontend(pacing && std::abs(fps - s_frontend_fps) <= 0.25f);
-@@ -1723,6 +1755,9 @@ static void SetFramePacing(bool enabled)
+@@ -1723,6 +1757,9 @@ static void SetFramePacing(bool enabled)
  #endif
  #ifdef ENABLE_OPENGL
  	GLLibretro::SetPacing(enabled && GLLibretro::Active);
@@ -167,7 +176,7 @@ index 694bf548d..792a73f60 100644
  #endif
  	UpdateFrameLimiter();
  }
-@@ -2062,7 +2097,7 @@ static retro_game_geometry GetGeometry()
+@@ -2062,7 +2099,7 @@ static retro_game_geometry GetGeometry()
  
  // Hands over the picture that waits in the frontend's context, or repeats the last one. A repeat has the size of the
  // picture it repeats: RetroArch computes its integer scaling from the size it gets here, not from the geometry.
@@ -176,7 +185,7 @@ index 694bf548d..792a73f60 100644
  {
  	if (width != s_picture_width || height != s_picture_height)
  	{
-@@ -2071,7 +2106,7 @@ static void ShowPicture(u32 width, u32 height)
+@@ -2071,7 +2108,7 @@ static void ShowPicture(u32 width, u32 height)
  		retro_game_geometry geometry = GetGeometry();
  		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry);
  	}
@@ -185,7 +194,7 @@ index 694bf548d..792a73f60 100644
  }
  
  static void RepeatPicture()
-@@ -2114,6 +2149,28 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+@@ -2114,6 +2151,28 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
  
  	CrashHandler::Install();
  
@@ -214,7 +223,7 @@ index 694bf548d..792a73f60 100644
  	if (!LibretroCore::InitializeConfig())
  	{
  		log_cb(RETRO_LOG_ERROR, "Failed to initialize config.\n");
-@@ -2362,6 +2419,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+@@ -2362,6 +2421,12 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
  		}
  	}
  
@@ -227,7 +236,7 @@ index 694bf548d..792a73f60 100644
  	// The renderer setting has to name the API that was actually granted, or
  	// the GS would open a device for one and draw into the other's context.
  	// Software keeps its own setting: it draws on the CPU and only presents
-@@ -2370,7 +2433,9 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+@@ -2370,7 +2435,9 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
  	GSRendererType granted = GSRendererType::Null;
  	if (have_context)
  	{
@@ -238,7 +247,7 @@ index 694bf548d..792a73f60 100644
  			granted = GSRendererType::OGL;
  		else
  			granted = GSRendererType::VK;
-@@ -2383,7 +2448,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+@@ -2383,7 +2450,7 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
  
  	if (!software && granted != static_cast<GSRendererType>(renderer_setting))
  	{
@@ -247,7 +256,7 @@ index 694bf548d..792a73f60 100644
  		{
  			log_cb(RETRO_LOG_WARN, "Renderer was set to %s, but the frontend gave a %s context; using that instead.\n",
  				renderer_setting == static_cast<int>(GSRendererType::OGL) ? "OpenGL" : "Vulkan",
-@@ -2411,6 +2476,9 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
+@@ -2411,6 +2478,9 @@ RETRO_API bool retro_load_game(const struct retro_game_info* game)
  	while (!LibretroCore::s_cpu_thread_initialized.load(std::memory_order_acquire))
  		std::this_thread::sleep_for(std::chrono::milliseconds(1));
  
@@ -257,7 +266,7 @@ index 694bf548d..792a73f60 100644
  	return true;
  }
  
-@@ -2454,6 +2522,10 @@ RETRO_API void retro_unload_game(void)
+@@ -2454,6 +2524,10 @@ RETRO_API void retro_unload_game(void)
  #ifdef ENABLE_OPENGL
  	GLLibretro::Shutdown();
  	GLLibretro::Active = false;
@@ -268,7 +277,7 @@ index 694bf548d..792a73f60 100644
  #endif
  	LibretroCore::s_context_ready.store(false, std::memory_order_release);
  	LibretroCore::s_cpu_thread_initialized.store(false, std::memory_order_release);
-@@ -2556,6 +2628,23 @@ RETRO_API void retro_run(void)
+@@ -2556,6 +2630,23 @@ RETRO_API void retro_run(void)
  		}
  	}
  	else
@@ -292,7 +301,7 @@ index 694bf548d..792a73f60 100644
  #endif
  	if (LibretroCore::s_hw_render_gl)
  	{
-@@ -2752,10 +2841,10 @@ RETRO_API unsigned retro_get_region(void)
+@@ -2752,10 +2843,10 @@ RETRO_API unsigned retro_get_region(void)
  
  RETRO_API void* retro_get_memory_data(unsigned id)
  {

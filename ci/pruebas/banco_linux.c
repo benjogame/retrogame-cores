@@ -5,6 +5,7 @@
 #include <GLES3/gl3.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -13,14 +14,16 @@
 
 static EGLDisplay g_dpy; static EGLContext g_ctx; static GLuint g_fbo;
 
+static bool g_core; // OpenGL de escritorio (tipo 3) en vez de OpenGL ES 3 (tipo 4)
+bool plat_gl_accepts(unsigned type) { g_core = type == 3; return type == 3 || type == 4; }
 bool plat_gl_create(unsigned w, unsigned h) {
     PFNEGLGETPLATFORMDISPLAYEXTPROC get = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
     g_dpy = get(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     if (!eglInitialize(g_dpy, NULL, NULL)) return false;
-    eglBindAPI(EGL_OPENGL_ES_API);
-    EGLint want[] = { EGL_SURFACE_TYPE, 0, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT, EGL_NONE }, n;
+    eglBindAPI(g_core ? EGL_OPENGL_API : EGL_OPENGL_ES_API);
+    EGLint want[] = { EGL_SURFACE_TYPE, 0, EGL_RENDERABLE_TYPE, g_core ? EGL_OPENGL_BIT : EGL_OPENGL_ES3_BIT, EGL_NONE }, n;
     EGLConfig cfg; eglChooseConfig(g_dpy, want, &cfg, 1, &n);
-    EGLint attrs[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_NONE };
+    EGLint attrs[] = { EGL_CONTEXT_MAJOR_VERSION, g_core ? 4 : 3, EGL_CONTEXT_MINOR_VERSION, g_core ? 5 : 0, EGL_NONE };
     g_ctx = eglCreateContext(g_dpy, cfg, EGL_NO_CONTEXT, attrs);
     if (!eglMakeCurrent(g_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, g_ctx)) return false;
     printf("Gráficos: %s\n", glGetString(GL_RENDERER));
@@ -60,7 +63,8 @@ void plat_exec_release(void) { g_used = 0; }
 
 static void *checked_mmap(void *caller, void *a, size_t l, int p, int f, int fd, off_t o) {
     Dl_info i;
-    if ((p & PROT_EXEC) && dladdr(caller, &i) && i.dli_fname && strstr(i.dli_fname, "_libretro")) {
+    // SIN_REGLA: para núcleos que en Linux reservan su propia memoria ejecutable (ARMSX2).
+    if ((p & PROT_EXEC) && !getenv("SIN_REGLA") && dladdr(caller, &i) && i.dli_fname && strstr(i.dli_fname, "_libretro")) {
         p &= ~PROT_EXEC;
         fprintf(stderr, "[regla iPadOS 26] memoria ejecutable negada: %zu bytes\n", l);
     }
