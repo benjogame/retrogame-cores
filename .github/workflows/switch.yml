@@ -34,12 +34,13 @@ jobs:
 
   motor:
     name: MeloNX (${{ matrix.sdk }})
+    needs: ejemplos
     runs-on: macos-26
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        sdk: [iphoneos, iphonesimulator]
+        sdk: [iphonesimulator, iphoneos]
     steps:
       - uses: actions/checkout@v4
         with: { path: recetas }
@@ -64,26 +65,13 @@ jobs:
             gh release create motor-switch -R "$GITHUB_REPOSITORY" --prerelease --title "Motor Switch (MeloNX) en pruebas" \
               --notes "MeloNX (AGPL-3.0) compilado sin cambios desde $MELONX_REPO ($MELONX_COMMIT). En pruebas. No incluye claves, firmware ni juegos." || true
           gh release upload motor-switch "salida/switch-$SDK.zip" --clobber -R "$GITHUB_REPOSITORY"
-      - uses: actions/upload-artifact@v4
-        if: matrix.sdk == 'iphonesimulator'
-        with: { name: motor-sim, path: salida/switch-iphonesimulator.zip }
-
-  prueba:
-    name: Prueba en el simulador de iPad
-    needs: [ejemplos, motor]
-    runs-on: macos-26
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
+      # Se prueba en el mismo Mac: así no hay que esperar turno para otro.
       - uses: actions/download-artifact@v4
-        with: { path: dl }
-      - name: Ejecutar y medir
-        run: |
-          set -e
-          X=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
-          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
-          unzip -qo dl/motor-sim/switch-iphonesimulator.zip -d motor
-          bash ci/prueba/probar-switch.sh "$PWD/motor/Frameworks" "$PWD/dl/nro" "$PWD/resultado"
+        if: matrix.sdk == 'iphonesimulator'
+        with: { name: nro, path: nro }
+      - name: Ejecutar y medir en el simulador de iPad
+        if: matrix.sdk == 'iphonesimulator'
+        run: bash recetas/ci/prueba/probar-switch.sh "$PWD/salida/iphonesimulator/Frameworks" "$PWD/nro" "$PWD/resultado"
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.sdk == 'iphonesimulator'
         with: { name: resultado-switch, path: resultado }

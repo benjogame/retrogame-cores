@@ -4,8 +4,10 @@
 set -e
 SDK=$1; OUT=$2
 mkdir -p "$OUT/moltenvk" "$OUT/src" "$OUT/build"
-curl -fsSL --retry 3 https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-ios.tar | tar -xf - -C "$OUT/moltenvk"
-ls "$OUT/moltenvk/MoltenVK/static/MoltenVK.xcframework"
+# El paquete «ios» solo trae el iPad real; el simulador viene en «all».
+[ "$SDK" = iphoneos ] && MVK=ios || MVK=all
+curl -fsSL --retry 3 "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-$MVK.tar" | tar -xf - -C "$OUT/moltenvk"
+ls "$OUT/moltenvk/MoltenVK/MoltenVK/static/MoltenVK.xcframework"
 
 V=8.1.1
 curl -fsSL --retry 3 "https://ffmpeg.org/releases/ffmpeg-$V.tar.xz" | tar -xf - -C "$OUT/src"

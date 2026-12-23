@@ -2,8 +2,8 @@
 # uso: compilar.sh <iphoneos|iphonesimulator> <código MeloNX> <salida>
 set -e -o pipefail
 SDK=$1; SRC=$2; OUT=$3; AQUI=$(cd "$(dirname "$0")" && pwd)
-if [ "$SDK" = iphoneos ]; then RID=ios-arm64; TGT=arm64-apple-ios17.0; PLAT=iPhoneOS; SLICE=ios-arm64
-else RID=iossimulator-arm64; TGT=arm64-apple-ios17.0-simulator; PLAT=iPhoneSimulator; SLICE=ios-arm64_x86_64-simulator; fi
+if [ "$SDK" = iphoneos ]; then RID=ios-arm64; TGT=arm64-apple-ios17.0; PLAT=iPhoneOS; SLICE=ios-arm64; MVK=ios
+else RID=iossimulator-arm64; TGT=arm64-apple-ios17.0-simulator; PLAT=iPhoneSimulator; SLICE=ios-arm64_x86_64-simulator; MVK=all; fi # el paquete «ios» no trae el simulador
 (cd "$SRC" && dotnet publish -c Release -r $RID -p:RuntimeIdentifiers=$RID -p:ExtraDefineConstants=DISABLE_UPDATER \
   src/Ryujinx.Headless.SDL2 --self-contained true -v:m > publish.log 2>&1) || { grep -v warning "$SRC/publish.log" | tail -60; exit 1; }
 LIB=$(find "$SRC/src/Ryujinx.Headless.SDL2/bin/Release" -path "*$RID*" -name 'Ryujinx.Headless.SDL2.dylib' -not -path '*dSYM*' | head -1)
@@ -32,7 +32,7 @@ auxiliar() { # auxiliar <nombre> <definición>
 auxiliar BreakpointJIT AUX_JIT
 auxiliar RyujinxHelper AUX_HELPER
 marco SDL2 "$SRC/src/MeloNX/MeloNX/Dependencies/XCFrameworks/SDL2.xcframework/$SLICE/SDL2.framework/SDL2"
-curl -fsSL --retry 3 https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-ios.tar | tar -xf - -C "$TMP"
+curl -fsSL --retry 3 "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-$MVK.tar" | tar -xf - -C "$TMP"
 cp "$TMP/MoltenVK/MoltenVK/dynamic/MoltenVK.xcframework/$SLICE/MoltenVK.framework/MoltenVK" "$F/libMoltenVK.dylib"
 install_name_tool -id @rpath/libMoltenVK.dylib "$F/libMoltenVK.dylib"; codesign -f -s - "$F/libMoltenVK.dylib"
 cp "$SRC/LICENSE.txt" "$F/SwitchCore.framework/"; codesign -f -s - "$F/SwitchCore.framework"

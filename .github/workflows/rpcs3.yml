@@ -87,3 +87,11 @@ jobs:
             gh release create motor-ps3 -R "$GITHUB_REPOSITORY" --prerelease --title "Motor PS3 (RPCS3) en pruebas" \
               --notes "RPCS3 (GPL-2.0) compilado sin cambios desde https://github.com/XITRIX/rpcs3/tree/$RPCS3_COMMIT. En pruebas." || true
           gh release upload motor-ps3 "salida/rpcs3-$SDK.zip" --clobber -R "$GITHUB_REPOSITORY"
+
+      - name: Ejecutar y medir en el simulador de iPad
+        if: matrix.sdk == 'iphonesimulator'
+        run: bash recetas/ci/prueba/probar-ps3.sh "$PWD/salida/iphonesimulator" "$PWD/resultado"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.sdk == 'iphonesimulator'
+        with: { name: resultado-ps3, path: resultado }
