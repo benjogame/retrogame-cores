@@ -38,6 +38,10 @@ static void encontrado(void *u, const rpcs3_ios_game_info *g) {
     uint64_t salida = 0;
     r = rpcs3_ios_run_llvm_self_test(41, &salida);
     DI("JIT LLVM=%d resultado=%llu", r, salida);
+    NSError *e = nil;
+    NSString *juegos = [datos stringByAppendingPathComponent:@"games/ExtractedGames"];
+    BOOL creada = [fm createDirectoryAtPath:juegos withIntermediateDirectories:YES attributes:nil error:&e];
+    DI("carpeta de juegos creada=%d %s", creada, e.description.UTF8String ?: "");
     r = rpcs3_ios_install_folder(NSProcessInfo.processInfo.environment[@"JUEGO"].UTF8String, NULL, NULL);
     DI("install_folder=%d %s", r, r ? rpcs3_ios_last_error() : "");
     __strong NSString *titulo = nil;

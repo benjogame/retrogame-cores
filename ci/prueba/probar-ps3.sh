@@ -11,6 +11,11 @@ for e in gs_gcm_cube gs_gcm_basic_triangle gs_gcm_hello_world gs_gcm_tetris ppu_
   xcrun simctl uninstall "$SIM" com.benjogame.PruebaPS3 2>/dev/null || true; xcrun simctl install "$SIM" "$APP"
   export SIMCTL_CHILD_JUEGO="$J/$e"
   correr com.benjogame.PruebaPS3 45 "$R/$e.txt" "$R/$e.png"
+  # Del primero se muestra también lo que dice el motor y qué carpetas creó.
+  if [ $N = 1 ]; then
+    grep -v PRUEBA "$R/$e.txt" | cut -c1-240 | awk '!v[$0]++' | head -90
+    C=$(xcrun simctl get_app_container "$SIM" com.benjogame.PruebaPS3 data); (cd "$C/Library" && find . -maxdepth 4 | head -60)
+  fi
   grep PRUEBA "$R/$e.txt" | grep -v "t=" || true; grep "PRUEBA t=" "$R/$e.txt" | tail -3 || true
 done
 informes "$R"
