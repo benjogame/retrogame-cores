@@ -1,0 +1,64 @@
+# Programas libres para comprobar Switch, PS3 y PS Vita en el iPad sin usar juegos comerciales.
+name: Programas libres de prueba
+
+on:
+  push:
+    branches: ['claude/**', main]
+    paths: ['.github/workflows/programas-prueba.yml', 'ci/prueba/carpeta-ps3.py', 'ci/pruebas/vita/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  switch:
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64
+    steps:
+      - name: Compilar ejemplos de switchbrew
+        run: |
+          git clone -q --depth 1 https://github.com/switchbrew/switch-examples ej
+          mkdir nro; cd ej/graphics
+          make -C opengl/simple_triangle && cp opengl/simple_triangle/*.nro "$GITHUB_WORKSPACE/nro/Prueba-Switch-triangulo.nro"
+          make -C opengl/textured_cube && cp opengl/textured_cube/*.nro "$GITHUB_WORKSPACE/nro/Prueba-Switch-cubo.nro"
+      - uses: actions/upload-artifact@v4
+        with: { name: nro, path: nro, if-no-files-found: error, retention-days: 3 }
+
+  vita:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar el programa propio de PS Vita
+        run: |
+          mkdir vpk
+          docker run --rm -v "$PWD:/w" vitasdk/vitasdk:latest sh -ec '
+            cp -r /w/ci/pruebas/vita /tmp/p; cd /tmp/p
+            cmake -B b . -DCMAKE_BUILD_TYPE=Release; cmake --build b; cp b/*.vpk /w/vpk/'
+      - uses: actions/upload-artifact@v4
+        with: { name: vpk, path: vpk/*.vpk, if-no-files-found: error, retention-days: 3 }
+
+  publicar:
+    needs: [switch, vita]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: salida, merge-multiple: true }
+      - name: Preparar PS3 y publicar
+        run: |
+          set -e
+          gh release download motor-ps3 -R "$GITHUB_REPOSITORY" -p rpcs3-iphonesimulator.zip
+          unzip -qoj rpcs3-iphonesimulator.zip 'pruebas/*' -d elf
+          for p in gs_gcm_cube:cubo:TEST00001 gs_gcm_tetris:tetris:TEST00002; do
+            IFS=: read -r elf nombre id <<< "$p"
+            # La app reconoce un .zip de PS3 por el nombre de su carpeta.
+            python3 ci/prueba/carpeta-ps3.py "elf/$elf.elf" "$id" "PS3_GAME_$nombre"
+            zip -qr "salida/Prueba-PS3-$nombre.zip" "PS3_GAME_$nombre"
+          done
+          ls -l salida
+          gh release view programas-prueba -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create programas-prueba -R "$GITHUB_REPOSITORY" --prerelease --title "Programas libres de prueba (Switch, PS3 y PS Vita)" \
+              --notes "Ejemplos de switchbrew (switch-examples) y programas de prueba de RPCS3 (bin/test) y un programa propio para PS Vita (ci/pruebas/vita). No son juegos comerciales."
+          gh release upload programas-prueba salida/* --clobber -R "$GITHUB_REPOSITORY"

@@ -1,0 +1,146 @@
+# Emuladores (libretro) compilados para iPad, para la app retroGame.
+# Todo el código de los emuladores es libre; aquí solo están las recetas y los parches de retroGame.
+# 1) «plan» (Linux): mira qué emuladores de ci/cores.json ya están compilados (adjuntos de la versión «emuladores»).
+# 2) «cores» (Mac): compila solo los que faltan y los sube como adjuntos.
+# 3) «manifiesto»: publica manifest.json con la lista vigente; la app la usa para descargar los emuladores
+#    (las ramas de prueba publican manifest-<rama>.json).
+name: Compilar emuladores
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['ci/**', '.github/workflows/cores.yml', '!ci/bench/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  plan:
+    name: Plan de emuladores
+    runs-on: ubuntu-latest
+    outputs:
+      missing: ${{ steps.plan.outputs.missing }}
+      keys: ${{ steps.plan.outputs.keys }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: ci
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/plan_cores.py >> "$GITHUB_OUTPUT"
+
+  cores:
+    name: Emulador ${{ matrix.core.name }}
+    needs: plan
+    if: needs.plan.outputs.missing != '[]'
+    runs-on: ${{ matrix.core.runner || 'macos-15' }}
+    timeout-minutes: ${{ matrix.core.timeout || 60 }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        core: ${{ fromJSON(needs.plan.outputs.missing) }}
+    steps:
+      - name: Parches de retroGame
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: ci
+
+      - name: Compilar para iPad
+        run: |
+          set -e
+          if [ -n "${{ matrix.core.brew }}" ]; then brew install ${{ matrix.core.brew }}; fi
+          git clone --filter=blob:none https://github.com/${{ matrix.core.owner || 'libretro' }}/${{ matrix.core.repo }}.git src
+          git -C src checkout ${{ matrix.core.commit }}
+          git -C src submodule update --init --recursive --depth 1 || git -C src submodule update --init --recursive || true
+          # Cambios propios de retroGame sobre el código del emulador (si los hay).
+          if [ -f "ci/patches/${{ matrix.core.name }}.sh" ]; then sh "ci/patches/${{ matrix.core.name }}.sh" src; fi
+          # Los Makefile piden iOS 8 o 5; Xcode actual exige una versión moderna.
+          find src -maxdepth 4 -name 'Makefile*' -exec sed -i '' -E 's/(iphoneos|ios)-version-min=[0-9.]+/\1-version-min=17.0/g' {} +
+          # zlib antiguo (zutil.h) choca con los SDK nuevos de Apple: se quita su «fdopen» de reemplazo.
+          find src -name zutil.h -exec sed -i '' -E '/define fdopen\(fd,mode\) NULL/d' {} +
+          # libpng antiguo pide <fp.h> (Mac clásico) en los SDK de Apple: se usa <math.h>.
+          find src -name pngpriv.h -exec sed -i '' -E 's/include <fp\.h>/include <math.h>/' {} +
+          JOBS=$(sysctl -n hw.ncpu)
+          if [ -n "${{ matrix.core.cmake }}" ]; then
+            # Emuladores que se compilan con CMake (PPSSPP, Dolphin, Play!, Azahar).
+            if [ -n "${{ matrix.core.generator }}" ]; then
+              cmake -S src -B "src/${{ matrix.core.dir }}" -G "${{ matrix.core.generator }}" -DCMAKE_BUILD_TYPE=Release ${{ matrix.core.cmake }}
+              cmake --build "src/${{ matrix.core.dir }}" --target ${{ matrix.core.target }} --config Release -- CODE_SIGNING_ALLOWED=NO -jobs $JOBS
+            else
+              cmake -S src -B "src/${{ matrix.core.dir }}" -DCMAKE_BUILD_TYPE=Release ${{ matrix.core.cmake }}
+              cmake --build "src/${{ matrix.core.dir }}" --target ${{ matrix.core.target }} --config Release -j $JOBS ${{ matrix.core.brew == 'ninja' && '-- -k 0' || '' }}
+            fi
+          else
+            make -C "src/${{ matrix.core.dir }}" -f ${{ matrix.core.makefile }} platform=ios-arm64 -j $JOBS
+          fi
+          DYLIB=$(find "src/${{ matrix.core.dir }}/${{ matrix.core.outdir }}" -name '*_libretro*.dylib' -not -path '*.dSYM*' | head -1)
+          echo "Biblioteca: $DYLIB"
+          test -n "$DYLIB"
+          NAME=${{ matrix.core.name }}_libretro
+          FW=Cores/$NAME.framework
+          mkdir -p "$FW"
+          cp "$DYLIB" "$FW/$NAME"
+          strip -x "$FW/$NAME" || true
+          install_name_tool -id @rpath/$NAME.framework/$NAME "$FW/$NAME"
+          # Archivos que el emulador necesita junto a él (la app los copia a System la primera vez).
+          if [ -n "${{ matrix.core.assets }}" ]; then
+            mkdir -p "$(dirname "$FW/${{ matrix.core.assetsName }}")"
+            cp -R "src/${{ matrix.core.assets }}" "$FW/${{ matrix.core.assetsName }}"
+          fi
+          /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string $NAME" \
+            -c "Add :CFBundleIdentifier string com.benjogame.retrogame.core.${{ matrix.core.name }}" \
+            -c "Add :CFBundleName string $NAME" \
+            -c "Add :CFBundlePackageType string FMWK" \
+            -c "Add :CFBundleShortVersionString string 1.0" \
+            -c "Add :CFBundleVersion string 1" \
+            -c "Add :MinimumOSVersion string 17.0" \
+            -c "Add :CFBundleSupportedPlatforms array" \
+            -c "Add :CFBundleSupportedPlatforms:0 string iPhoneOS" \
+            "$FW/Info.plist"
+          lipo -info "$FW/$NAME"
+          echo "Bibliotecas que usa (solo deben ser del sistema):"; otool -L "$FW/$NAME"
+          nm -gU "$FW/$NAME" | grep -c " _retro_"
+
+      - name: Guardar emulador
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          ls Cores
+          (cd Cores && zip -qry "../${{ matrix.core.key }}.zip" .)
+          gh release upload emuladores "${{ matrix.core.key }}.zip" --clobber -R "$GITHUB_REPOSITORY"
+
+
+  manifiesto:
+    needs: [plan, cores]
+    # Las ramas de prueba dejan su emulador guardado, pero no cambian la lista que usa la app.
+    if: always() && needs.plan.result == 'success' && (github.ref_name == 'main' || github.ref_name == 'claude/project-thread-288b9j' || github.ref_name == 'claude/project-thread-uz15q5')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publicar manifest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEYS: ${{ needs.plan.outputs.keys }}
+        run: |
+          set -e
+          gh release view emuladores -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > present.txt
+          echo "$KEYS" | python3 -c '
+          import json, sys
+          present = set(open("present.txt").read().split())
+          keys = json.load(sys.stdin)
+          ok = [k for k in keys if k + ".zip" in present]
+          for k in keys:
+              print(("listo   " if k in ok else "FALTA   ") + k, file=sys.stderr)
+          json.dump({"cores": ok}, open("manifest.json", "w"), indent=1)
+          '
+          # La app descarga manifest.json: solo lo publican main y la rama de la app. Las ramas de prueba
+          # de cada consola dejan el suyo aparte (manifest-<rama>.json) para no colarse en el build del iPad.
+          case "$GITHUB_REF_NAME" in
+            main|claude/project-thread-288b9j) ;;
+            *) M="manifest-$(echo "$GITHUB_REF_NAME" | tr '/' '-').json"; cp manifest.json "$M"
+               gh release upload emuladores "$M" --clobber -R "$GITHUB_REPOSITORY"; exit 0 ;;
+          esac
+          gh release upload emuladores manifest.json --clobber -R "$GITHUB_REPOSITORY"

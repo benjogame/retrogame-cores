@@ -1,0 +1,4 @@
+ci/bench/3ds/build/
+*.elf
+*.smdh
+*.map

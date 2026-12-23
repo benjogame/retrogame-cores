@@ -1,0 +1,43 @@
+; Transforma, divide entre w, coloca en pantalla y envía cada vértice (color, posición) al GS.
+	.vu
+	.align 4
+	.globl vu_ini
+	.globl vu_fin
+vu_ini:
+	NOP				LQ	VF01, 0(VI00)
+	NOP				LQ	VF02, 1(VI00)
+	NOP				LQ	VF03, 2(VI00)
+	NOP				LQ	VF04, 3(VI00)
+	NOP				ILW.x	VI04, 4(VI00)
+	NOP				LQ	VF05, 5(VI00)
+	NOP				LQ	VF06, 6(VI00)
+	NOP				LQ	VF07, 7(VI00)
+	NOP				IADDIU	VI02, VI00, 8
+	NOP				IADDIU	VI03, VI00, 512
+	NOP				IADDIU	VI05, VI00, 512
+	NOP				SQI	VF05, (VI03++)
+bucle:
+	NOP				LQI	VF10, (VI02++)
+	NOP				LQI	VF11, (VI02++)
+	NOP				IADDI	VI04, VI04, -1
+	NOP				NOP
+	MULAx.xyzw	ACC, VF01, VF11x	NOP
+	MADDAy.xyzw	ACC, VF02, VF11y	NOP
+	MADDAz.xyzw	ACC, VF03, VF11z	NOP
+	MADDw.xyzw	VF12, VF04, VF11w	NOP
+	NOP				DIV	Q, VF00w, VF12w
+	NOP				WAITQ
+	MULq.xyz	VF12, VF12, Q		NOP
+	MULAw.xyzw	ACC, VF07, VF00w	NOP
+	MADD.xyz	VF13, VF12, VF06	NOP
+	SUB.w		VF13, VF00, VF00	NOP
+	FTOI4.xyz	VF13, VF13		NOP
+	NOP				SQI	VF10, (VI03++)
+	NOP				SQI	VF13, (VI03++)
+	NOP				IBGTZ	VI04, bucle
+	NOP				NOP
+	NOP				XGKICK	VI05
+	NOP[E]				NOP
+	NOP				NOP
+	.align 4
+vu_fin:

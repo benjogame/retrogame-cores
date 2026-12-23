@@ -1,0 +1,97 @@
+# Motor de PS3 (RPCS3, licencia GPL-2.0) para retroGame.
+# Código: https://github.com/XITRIX/rpcs3 (rama ios-port), sin cambios; ci/rpcs3/version.env fija el commit.
+# Se compila dos veces: para el iPad y para el simulador (este último solo sirve para probarlo en un Mac de GitHub).
+# Resultado: adjuntos de la versión «motor-ps3» de este repositorio.
+name: Motor PS3 para el simulador
+
+on:
+  push:
+    branches: ['claude/**', main]
+    paths: ['.github/workflows/rpcs3-simulador.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rpcs3-sim-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  motor:
+    name: RPCS3 (${{ matrix.sdk }})
+    runs-on: macos-26
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [iphonesimulator]
+    env:
+      SDK: ${{ matrix.sdk }}
+      CCACHE_DIR: ${{ github.workspace }}/.ccache
+      CCACHE_MAXSIZE: 3G
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: recetas
+
+      - name: Elegir Xcode
+        run: |
+          set -e
+          X=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
+          xcodebuild -version
+          xcrun --sdk "$SDK" --show-sdk-version
+          brew install ccache ninja || true
+
+      - name: Recuperar caché de compilación
+        uses: actions/cache/restore@v4
+        with:
+          path: .ccache
+          key: rpcs3-${{ matrix.sdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: rpcs3-${{ matrix.sdk }}-
+
+      - name: Descargar el código
+        run: |
+          set -e
+          . recetas/ci/rpcs3/version.env
+          git init -q rpcs3
+          git -C rpcs3 remote add origin https://github.com/XITRIX/rpcs3.git
+          git -C rpcs3 fetch -q --depth 1 origin "$RPCS3_COMMIT"
+          git -C rpcs3 checkout -q FETCH_HEAD
+          git -C rpcs3 submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: MoltenVK y FFmpeg
+        run: sh recetas/ci/rpcs3/dependencias.sh "$SDK" "$PWD/deps"
+
+      - name: Compilar
+        # Se corta antes del límite de GitHub para poder guardar la caché y continuar en otra ejecución.
+        timeout-minutes: 325
+        run: sh recetas/ci/rpcs3/compilar.sh "$SDK" "$PWD/deps" "$PWD/rpcs3"
+
+      - name: Guardar caché de compilación
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: rpcs3-${{ matrix.sdk }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          . recetas/ci/rpcs3/version.env
+          sh recetas/ci/rpcs3/empaquetar.sh "$SDK" rpcs3 salida
+          gh release view motor-ps3 -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create motor-ps3 -R "$GITHUB_REPOSITORY" --prerelease --title "Motor PS3 (RPCS3) en pruebas" \
+              --notes "RPCS3 (GPL-2.0) compilado sin cambios desde https://github.com/XITRIX/rpcs3/tree/$RPCS3_COMMIT. En pruebas." || true
+          gh release upload motor-ps3 "salida/rpcs3-$SDK.zip" --clobber -R "$GITHUB_REPOSITORY"
+
+      - name: Ejecutar y medir en el simulador de iPad
+        if: matrix.sdk == 'iphonesimulator'
+        run: bash recetas/ci/prueba/probar-ps3.sh "$PWD/salida/iphonesimulator" "$PWD/resultado"
+
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.sdk == 'iphonesimulator'
+        with: { name: resultado-ps3, path: resultado }

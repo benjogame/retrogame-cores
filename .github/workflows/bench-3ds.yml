@@ -1,0 +1,128 @@
+# Mide la velocidad de 3DS (Azahar) en un Mac M1 de GitHub, sin el iPad.
+# El trabajo «linux» comprueba lo mismo en un ARM con Linux (GPU simulada): confirma que el JIT funciona, no la velocidad gráfica.
+# Mismo código y parches que el emulador del iPad, compilado para Mac: JIT con doble mapeo y Vulkan sobre MoltenVK.
+name: Medir 3DS
+
+on:
+  push:
+    branches: ['claude/project-thread-fki63y']
+    paths: ['ci/bench/**', 'ci/patches/azahar.*', 'ci/cores.json', '.github/workflows/bench-3ds.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MOLTENVK_VERSION: v1.4.2
+
+concurrency:
+  group: medir-3ds-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Comprobar JIT en ARM (Linux)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Herramientas
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq ninja-build clang mesa-vulkan-drivers libvulkan1
+          echo "commit=$(python3 -c 'import json; print(next(c["commit"] for c in json.load(open("ci/cores.json")) if c["name"]=="azahar"))')" >> "$GITHUB_ENV"
+      - id: cache
+        uses: actions/cache@v4
+        with:
+          path: out
+          key: azahar-linux-arm-${{ env.commit }}-${{ hashFiles('ci/patches/azahar.*') }}-v1
+      - name: Compilar Azahar
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          git clone -q --filter=blob:none https://github.com/azahar-emu/azahar.git src
+          git -C src checkout -q "$commit"
+          git -C src submodule update --init --recursive --depth 1 -q
+          sh ci/patches/azahar.sh src
+          cmake -S src -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DENABLE_LIBRETRO=ON -DENABLE_LTO=OFF -DENABLE_OPENGL=OFF \
+            -DCITRA_USE_PRECOMPILED_HEADERS=OFF -DENABLE_TESTS=OFF -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DCMAKE_CXX_FLAGS=-DRETROGAME_HOST_JIT
+          cmake --build build --target azahar_libretro
+          mkdir -p out/include
+          cp "$(find build -name azahar_libretro.so | head -1)" out/
+          cp -R src/externals/vulkan-headers/include/vulkan src/externals/vulkan-headers/include/vk_video out/include/
+          cp src/externals/libretro-common/libretro-common/include/libretro*.h out/include/
+      - name: Medir
+        run: |
+          clang++ -std=c++17 -O2 -Iout/include ci/bench/bench.cpp -o bench -ldl
+          set -o pipefail
+          sh ci/bench/medir-3ds.sh out/azahar_libretro.so libvulkan.so.1 shots | tee medida.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: medida-3ds-linux
+          path: |
+            shots
+            medida.txt
+
+  medir:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Versión de Azahar
+        id: core
+        run: |
+          C=$(python3 -c 'import json; print(next(c["commit"] for c in json.load(open("ci/cores.json")) if c["name"]=="azahar"))')
+          echo "commit=$C" >> "$GITHUB_OUTPUT"
+
+      - name: Emulador ya compilado
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/azahar_libretro.dylib
+            out/include
+          key: azahar-mac-${{ steps.core.outputs.commit }}-${{ hashFiles('ci/patches/azahar.*') }}-v1
+
+      - name: Compilar Azahar para Mac
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -e
+          git clone --filter=blob:none https://github.com/azahar-emu/azahar.git src
+          git -C src checkout ${{ steps.core.outputs.commit }}
+          git -C src submodule update --init --recursive --depth 1
+          sh ci/patches/azahar.sh src
+          cmake -S src -B build -DCMAKE_BUILD_TYPE=Release -DENABLE_LIBRETRO=ON -DCITRA_USE_PRECOMPILED_HEADERS=OFF \
+            -DENABLE_TESTS=OFF -DENABLE_OPT=OFF -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 \
+            -DCMAKE_CXX_FLAGS=-DRETROGAME_HOST_JIT
+          cmake --build build --target azahar_libretro -j "$(sysctl -n hw.ncpu)"
+          mkdir -p out/include
+          cp "$(find build -name 'azahar_libretro.dylib' | head -1)" out/
+          cp -R src/externals/vulkan-headers/include/vulkan src/externals/vulkan-headers/include/vk_video out/include/
+          cp src/externals/libretro-common/libretro-common/include/libretro*.h out/include/
+
+      - name: Preparar el banco y MoltenVK
+        run: |
+          set -e
+          clang++ -std=c++17 -O2 -Iout/include ci/bench/bench.cpp -o bench
+          curl -fsSL "https://github.com/KhronosGroup/MoltenVK/releases/download/$MOLTENVK_VERSION/MoltenVK-macos.tar" -o mvk.tar
+          mkdir -p mvk shots && tar -xf mvk.tar -C mvk
+          cp "$(find mvk -name libMoltenVK.dylib | head -1)" libMoltenVK.dylib
+          sysctl -n machdep.cpu.brand_string hw.ncpu hw.memsize
+          system_profiler SPDisplaysDataType | head -20
+
+      - name: Medir
+        run: |
+          set -o pipefail
+          sh ci/bench/medir-3ds.sh out/azahar_libretro.dylib ./libMoltenVK.dylib shots | tee medida.txt
+
+      - name: Guardar capturas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: medida-3ds
+          path: |
+            shots
+            medida.txt

@@ -1,0 +1,36 @@
+# Prueba el motor de Switch ya publicado en «motor-switch» con los ejemplos libres de devkitPro, en el simulador de iPad.
+# Mide FPS y guarda capturas. No representa la velocidad de un iPad M2: solo demuestra que ejecuta y dibuja.
+name: Prueba Switch (simulador)
+
+on:
+  push:
+    branches: ['claude/**', main]
+    paths: ['ci/prueba/comun.sh', 'ci/prueba/*switch*', 'ci/prueba/PruebaSwitch.m', '.github/workflows/prueba-switch.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  prueba:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ejecutar y medir
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          X=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
+          gh release download motor-switch -R "$GITHUB_REPOSITORY" -p switch-iphonesimulator.zip
+          unzip -qo switch-iphonesimulator.zip -d motor
+          # Los .nro los deja la última compilación del motor en esta rama.
+          RUN=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=nro&per_page=1" --jq '.artifacts[0].workflow_run.id')
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n nro -D nro
+          bash ci/prueba/probar-switch.sh "$PWD/motor/Frameworks" "$PWD/nro" "$PWD/resultado"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: resultado-switch, path: resultado }
