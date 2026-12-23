@@ -21,7 +21,7 @@ index f6c5de4b..eb3c8010 100644
  # workaround for SDL due to cmake bug
  # https://github.com/libsdl-org/SDL/issues/6454
 diff --git a/external/CMakeLists.txt b/external/CMakeLists.txt
-index eda7feca..3df23c31 100644
+index eda7feca..817209d0 100644
 --- a/external/CMakeLists.txt
 +++ b/external/CMakeLists.txt
 @@ -36,6 +36,10 @@ set(CMAKE_FOLDER externals)
@@ -47,7 +47,18 @@ index eda7feca..3df23c31 100644
  if(NOT VITA3K_USE_SYSTEM_SDL)
  	add_subdirectory(sdl)
  endif()
-@@ -138,6 +147,10 @@ endif()
+@@ -105,6 +114,10 @@ set(BUNDLE_SPEEX TRUE CACHE BOOL "Bundle the speex library")
+ set(LAZY_LOAD_LIBS TRUE CACHE BOOL "Lazily load shared libraries")
+ set(USE_SANITIZERS FALSE CACHE BOOL "Dont't use sanitizers")
+ 
++if(IOS)
++	# its backend is macOS only; the core's sound goes to the frontend
++	set(USE_AUDIOUNIT OFF CACHE INTERNAL "")
++endif()
+ add_subdirectory(cubeb EXCLUDE_FROM_ALL)
+ 
+ if (ARCHITECTURE STREQUAL "arm64")
+@@ -138,6 +151,10 @@ endif()
  set(DYNARMIC_TESTS OFF CACHE BOOL "")
  set(DYNARMIC_NO_BUNDLED_FMT ON CACHE BOOL "")
  set(DYNARMIC_FRONTENDS "A32" CACHE STRING "")
@@ -58,7 +69,7 @@ index eda7feca..3df23c31 100644
  add_subdirectory(dynarmic)
  
  if(MSVC)
-@@ -293,6 +306,13 @@ if(ANDROID)
+@@ -293,6 +310,13 @@ if(ANDROID)
  	set(USE_STATIC_ANDROID_FFMPEG ON)
  endif()
  add_subdirectory(ffmpeg)
@@ -72,7 +83,7 @@ index eda7feca..3df23c31 100644
  if(MINGW)
  	# libavutil needs bcrypt; Boost.Filesystem used to pull it in
  	target_link_libraries(ffmpeg INTERFACE bcrypt)
-@@ -409,7 +429,7 @@ if(MSVC AND BUILD_LIBRETRO)
+@@ -409,7 +433,7 @@ if(MSVC AND BUILD_LIBRETRO)
  	set(OpenSSL_DIR "${VITA3K_OPENSSL_INSTALL_DIR}/lib/cmake/OpenSSL" CACHE PATH "Path to OpenSSL CMake config" FORCE)
  endif()
  
@@ -81,7 +92,7 @@ index eda7feca..3df23c31 100644
  	execute_process(
  		COMMAND brew --prefix openssl
  		RESULT_VARIABLE BREW_RESULT
-@@ -422,7 +442,7 @@ if(APPLE OR NOT FORCE_BUILD_OPENSSL_MAC)
+@@ -422,7 +446,7 @@ if(APPLE OR NOT FORCE_BUILD_OPENSSL_MAC)
  	endif()
  endif()
  
@@ -90,7 +101,7 @@ index eda7feca..3df23c31 100644
  	find_package(OpenSSL QUIET)
  endif()
  
-@@ -463,7 +483,18 @@ if(NOT OPENSSL_FOUND OR FORCE_BUILD_OPENSSL_MAC)
+@@ -463,7 +487,18 @@ if(NOT OPENSSL_FOUND OR FORCE_BUILD_OPENSSL_MAC)
  
  		if (NOT EXISTS "${CMAKE_BINARY_DIR}/external/openssl/libssl.a" OR NOT EXISTS "${CMAKE_BINARY_DIR}/external/openssl/libcrypto.a")
  			message(STATUS "Building OpenSSL@4...")
@@ -110,7 +121,7 @@ index eda7feca..3df23c31 100644
  				execute_process(COMMAND perl Configure darwin64-${ARCHITECTURE} -mmacosx-version-min=11 WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/external/openssl")
  				execute_process(COMMAND make -j${CPU_COUNT} WORKING_DIRECTORY "${CMAKE_BINARY_DIR}/external/openssl" OUTPUT_QUIET)
  			else()
-@@ -485,6 +516,12 @@ if(NOT OPENSSL_FOUND OR FORCE_BUILD_OPENSSL_MAC)
+@@ -485,6 +520,12 @@ if(NOT OPENSSL_FOUND OR FORCE_BUILD_OPENSSL_MAC)
  		set(OPENSSL_ROOT_DIR "${CMAKE_BINARY_DIR}/external/openssl")
  		set(OPENSSL_USE_STATIC_LIBS TRUE)
  	endif()
@@ -123,7 +134,7 @@ index eda7feca..3df23c31 100644
  	find_package(OpenSSL REQUIRED)
  endif()
  
-@@ -499,7 +536,9 @@ target_link_libraries(crypto INTERFACE OpenSSL::Crypto)
+@@ -499,7 +540,9 @@ target_link_libraries(crypto INTERFACE OpenSSL::Crypto)
  # Must be after openssl
  add_subdirectory(psvpfstools)
  
@@ -134,7 +145,7 @@ index eda7feca..3df23c31 100644
  if(NOT CURL_FOUND)
  	message("System curl not found, compiling curl from source")
  	include(FetchContent)
-@@ -601,7 +640,7 @@ endif()
+@@ -601,7 +644,7 @@ endif()
  # Use XDG desktop portals on Linux
  set(NFD_PORTAL ON)
  
