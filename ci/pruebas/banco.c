@@ -5,6 +5,7 @@
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -32,6 +33,8 @@ static struct {
     bool (*load)(const struct retro_game_info *);
     void *(*mem_data)(unsigned);
     size_t (*mem_size)(unsigned);
+    size_t (*state_size)(void);
+    bool (*state_save)(void *, size_t), (*state_load)(const void *, size_t);
 } core;
 
 static char g_sys[1024], g_save[1024];
@@ -141,7 +144,9 @@ static bool open_core(const char *path) {
         && sym(&core.set_audio_batch, "retro_set_audio_sample_batch") && sym(&core.set_poll, "retro_set_input_poll")
         && sym(&core.set_state, "retro_set_input_state") && sym(&core.av_info, "retro_get_system_av_info")
         && sym(&core.sys_info, "retro_get_system_info") && sym(&core.load, "retro_load_game")
-        && sym(&core.mem_data, "retro_get_memory_data") && sym(&core.mem_size, "retro_get_memory_size");
+        && sym(&core.mem_data, "retro_get_memory_data") && sym(&core.mem_size, "retro_get_memory_size")
+        && sym(&core.state_size, "retro_serialize_size") && sym(&core.state_save, "retro_serialize")
+        && sym(&core.state_load, "retro_unserialize");
 }
 
 /// Porcentaje de la imagen que no es negro; guarda la captura en .ppm.
@@ -169,6 +174,28 @@ static int shot(const char *dir, int n) {
 static const char *g_out;
 static double g_secs;
 static int g_result;
+
+/// Sigue jugando hasta ver n imágenes nuevas (o 10 s): dice si el juego sigue vivo.
+static bool keeps_going(unsigned long n) {
+    double t0 = now(); unsigned long from = g_shown;
+    while (now() - t0 < 10 && g_shown - from < n) core.run();
+    return g_shown - from >= n;
+}
+
+/// Como el menú de pausa de la app: parar un momento, guardar, seguir, cargar y seguir.
+static bool state_test(void) {
+    if (g_hw_on) plat_gl_make_current();
+    usleep(500000);
+    size_t size = core.state_size(); void *data = calloc(1, size ? size : 1);
+    double t = now(); bool saved = size && core.state_save(data, size); double t_save = now() - t;
+    bool a = keeps_going(30);
+    t = now(); bool loaded = saved && core.state_load(data, size); double t_load = now() - t;
+    bool b = keeps_going(30);
+    free(data);
+    printf("ESTADO guardar=%s (%.0f ms) sigue=%s cargar=%s (%.0f ms) sigue=%s\n", saved ? "sí" : "no", t_save * 1000, a ? "sí" : "no",
+           loaded ? "sí" : "no", t_load * 1000, b ? "sí" : "no");
+    return saved && a && loaded && b;
+}
 
 static void *emu_thread(void *arg) {
     (void)arg;
@@ -203,6 +230,7 @@ static void *emu_thread(void *arg) {
     printf("RESULTADO fotogramas=%d imágenes=%lu tamaño=%ux%u media=%.1f fps peor=%.1f ms CPU=%.0f%% imagen=%d%% audio=%lu JIT=%zu KB errores=%u\n",
            total, g_shown, g_w, g_h, g_shown / dt, worst * 1000, 100 * (cpu() - c0) / dt, lit, g_audio, g_jit >> 10, errors);
     g_result = errors ? 6 : 0;
+    if (getenv("ESTADO") && !state_test()) g_result = 6;
     if (g_hw_on) { plat_gl_make_current(); if (g_hw.context_destroy) g_hw.context_destroy(); }
     return NULL;
 }

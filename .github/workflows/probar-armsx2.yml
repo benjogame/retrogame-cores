@@ -71,7 +71,7 @@ jobs:
             mkdir -p "$R/sys/pcsx2/bios"
             cp -r src/bin/resources "$R/sys/pcsx2/"; cp rom/rgbios.bin "$R/sys/pcsx2/bios/"
             echo "=== $NOMBRE"
-            SIMCTL_CHILD_SIN_DESCARGAR=1 SIMCTL_CHILD_RONDAS=${RONDAS:-1} perl -e 'alarm 180; exec @ARGV' xcrun simctl spawn "$UDID" "$PWD/banco" "$PWD/armsx2_libretro.dylib" \
+            SIMCTL_CHILD_SIN_DESCARGAR=1 SIMCTL_CHILD_ESTADO=1 SIMCTL_CHILD_RONDAS=${RONDAS:-1} perl -e 'alarm 180; exec @ARGV' xcrun simctl spawn "$UDID" "$PWD/banco" "$PWD/armsx2_libretro.dylib" \
               "$PWD/rom/rom.elf" "$R" "$SEG" "$@" > "$R/salida.txt" 2>&1
             RC=$?
             rm -rf "$R/sys"
