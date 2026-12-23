@@ -1,4 +1,5 @@
 #!/bin/sh
+# Al compilar deja las capturas también en el registro (captura-log.py).
 # medir-vita.sh <núcleo> <libMoltenVK|libvulkan> <programa.vpk> <carpeta de capturas> [fotogramas]
 # La memoria JIT está limitada a 384 MB, como en el iPad.
 CORE=$1; VK=$2; VPK=$3; OUT=$4; N=${5:-1800}

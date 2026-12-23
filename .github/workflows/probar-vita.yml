@@ -43,7 +43,7 @@ jobs:
       matrix:
         include:
           - { so: linux, runner: ubuntu-24.04-arm, ext: so }
-          - { so: mac, runner: macos-15, ext: dylib }
+          - { so: mac, runner: macos-26, ext: dylib }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 120
     steps:

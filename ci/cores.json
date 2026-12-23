@@ -215,6 +215,7 @@
  },
  {
   "name": "vita3k",
+  "runner": "macos-26",
   "owner": "RetroXR",
   "repo": "vita3k-libretro",
   "commit": "4ab02bc5fc753f9037e60b35b936161d248be136",
