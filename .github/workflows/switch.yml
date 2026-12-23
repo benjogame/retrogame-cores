@@ -34,7 +34,7 @@ jobs:
 
   motor:
     name: MeloNX (${{ matrix.sdk }})
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -71,7 +71,7 @@ jobs:
   prueba:
     name: Prueba en el simulador de iPad
     needs: [ejemplos, motor]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

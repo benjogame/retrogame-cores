@@ -20,7 +20,7 @@ concurrency:
 jobs:
   motor:
     name: RPCS3 (${{ matrix.sdk }})
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 358
     strategy:
       fail-fast: false

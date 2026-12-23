@@ -20,6 +20,9 @@ marco() { # marco <nombre> <binario>: envuelve una biblioteca en un .framework
   codesign -f -s - "$D"
 }
 strip -x "$LIB" || true
+# .NET marca la versión del SDK como mínima: se baja a la de retroGame.
+[ "$SDK" = iphoneos ] && VT=ios || VT=iossim
+vtool -set-build-version $VT 17.0 26.0 -replace -output "$TMP/SwitchCore" "$LIB"; LIB="$TMP/SwitchCore"
 marco SwitchCore "$LIB"
 SYS=$(xcrun --sdk "$SDK" --show-sdk-path)
 auxiliar() { # auxiliar <nombre> <definición>
