@@ -215,7 +215,7 @@
  },
  {
   "name": "vita3k",
-  "runner": "macos-26",
+  "runner": "macos-15-intel",
   "owner": "RetroXR",
   "repo": "vita3k-libretro",
   "commit": "4ab02bc5fc753f9037e60b35b936161d248be136",
@@ -224,6 +224,6 @@
   "target": "vita3k_libretro",
   "outdir": "lib",
   "brew": "ninja",
-  "timeout": 90
+  "timeout": 150
  }
 ]
