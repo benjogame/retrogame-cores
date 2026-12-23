@@ -1,0 +1,37 @@
+# Prueba el motor de PS3 ya publicado en «motor-ps3» con los programas libres de RPCS3, en el simulador de iPad.
+# Mide FPS y guarda capturas. No representa la velocidad de un iPad M2: solo demuestra que ejecuta y dibuja.
+name: Prueba PS3 (simulador)
+
+on:
+  push:
+    branches: ['claude/**', main]
+    paths: ['ci/prueba/*ps3*', 'ci/prueba/PruebaPS3.m', '.github/workflows/prueba-ps3.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  prueba:
+    # A menudo no hay Macs libres de un tipo: se piden los dos y basta con que salga uno.
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [macos-26, macos-15]
+    runs-on: ${{ matrix.mac }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ejecutar y medir
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -e
+          X=$(find /Applications -maxdepth 1 -name 'Xcode_26*.app' | sort -V | tail -1)
+          [ -n "$X" ] && sudo xcode-select -s "$X/Contents/Developer"
+          gh release download motor-ps3 -R "$GITHUB_REPOSITORY" -p rpcs3-iphonesimulator.zip
+          unzip -qo rpcs3-iphonesimulator.zip -d ps3
+          bash ci/prueba/probar-ps3.sh "$PWD/ps3" "$PWD/resultado"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "resultado-ps3-${{ matrix.mac }}", path: resultado }
