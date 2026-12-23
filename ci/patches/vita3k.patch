@@ -832,6 +832,25 @@ index 21157a29..5aa9a58e 100644
      return (__bridge void *)((__bridge NSView *)nsview).layer;
  }
 +#endif
+diff --git a/vita3k/renderer/src/vulkan/renderer.cpp b/vita3k/renderer/src/vulkan/renderer.cpp
+index dde55161..4c0afb2b 100644
+--- a/vita3k/renderer/src/vulkan/renderer.cpp
++++ b/vita3k/renderer/src/vulkan/renderer.cpp
+@@ -639,7 +639,13 @@ static bool libretro_adopt_device(VKState &s, bool &support_dedicated_allocation
+ 
+     s.supported_mapping_methods_mask = (1 << static_cast<int>(MappingMethod::Disabled));
+     s.mapping_method = MappingMethod::Disabled;
+-    if (support.buffer_device_address) {
++#ifdef __APPLE__
++    // Same as VKState::create: MoltenVK needs a copy of the vertex buffers, so no memory mapping
++    const bool support_memory_mapping = false;
++#else
++    const bool support_memory_mapping = support.buffer_device_address;
++#endif
++    if (support_memory_mapping) {
+         s.mapping_method = MappingMethod::DoubleBuffer;
+         s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::DoubleBuffer));
+         s.supported_mapping_methods_mask |= (1 << static_cast<int>(MappingMethod::PageTable));
 diff --git a/vita3k/util/CMakeLists.txt b/vita3k/util/CMakeLists.txt
 index e55d7bec..7a1d21a1 100644
 --- a/vita3k/util/CMakeLists.txt
