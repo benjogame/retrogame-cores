@@ -32,7 +32,11 @@ correr() {
   local i=0
   xcrun simctl launch --console --terminate-running-process "$SIM" "$1" > "$3" 2>&1 & P=$!
   while [ $i -lt "$2" ] && kill -0 $P 2>/dev/null; do sleep 5; i=$((i+5)); done
-  xcrun simctl io "$SIM" screenshot "$4" >/dev/null 2>&1 || true
+  local T; T=$(mktemp -d)
+  xcrun simctl io "$SIM" screenshot --type=bmp "$T/1.bmp" >/dev/null 2>&1 || true
+  xcrun simctl io "$SIM" screenshot --type=bmp "$T/2.bmp" >/dev/null 2>&1 || true
+  python3 ci/prueba/imagen.py "$T/1.bmp" "$T/2.bmp" || true
+  sips -s format png "$T/2.bmp" --out "$4" >/dev/null 2>&1 || true
   if kill -0 $P 2>/dev/null; then echo "sigue abierta a los $2 s"; else echo "SE CERRÓ a los $i s"; fi
   xcrun simctl terminate "$SIM" "$1" 2>/dev/null || true; wait $P 2>/dev/null || true
 }
