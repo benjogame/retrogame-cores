@@ -1,0 +1,57 @@
+# Compila la extensión que activa el JIT de BENJA sin abrir StikDebug (ver ayudante-jit/LEEME.md).
+# Resultado: AyudanteJIT.zip en la versión «ayudante-jit»; la app lo descarga y lo mete en PlugIns/.
+name: Ayudante de JIT
+
+on:
+  push:
+    branches: ['claude/**', main]
+    paths: ['ayudante-jit/**', '.github/workflows/ayudante-jit.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  STIKJIT: 2.0.1
+  STIKJIT_SHA256: c376687326a785f5ed1da8caca08adc709b56919019dd751bca059b92b175d95
+
+jobs:
+  compilar:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compilar
+        working-directory: ayudante-jit
+        run: |
+          set -e -o pipefail
+          xcodebuild -version
+          curl -fsSL "https://github.com/StikDebug/StikJIT/releases/download/$STIKJIT/StikJIT.xcframework.zip" -o "$RUNNER_TEMP/s.zip"
+          echo "$STIKJIT_SHA256  $RUNNER_TEMP/s.zip" | shasum -a 256 -c -
+          unzip -qo "$RUNNER_TEMP/s.zip"
+          command -v xcodegen >/dev/null || brew install xcodegen >/dev/null
+          xcodegen generate
+          xcodebuild -project AyudanteJIT.xcodeproj -target AyudanteJIT -configuration Release -sdk iphoneos \
+            SYMROOT="$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 \
+            || { grep -E "error[: ]|FAILED" "$RUNNER_TEMP/build.log" | sort -u | head -40; exit 1; }
+      - name: Comprobar y empaquetar
+        run: |
+          set -e
+          cd "$RUNNER_TEMP/build/Release-iphoneos"
+          A=AyudanteJIT.appex
+          find $A | head -40
+          plutil -p $A/Info.plist
+          test -f $A/Frameworks/StikJIT.framework/universal.js
+          otool -L $A/AyudanteJIT | grep StikJIT
+          otool -l $A/AyudanteJIT | grep -A2 -E "LC_RPATH|LC_BUILD_VERSION"
+          nm $A/AyudanteJIT | grep -i "OBJC_CLASS_.*AyudanteJIT"
+          curl -fsSL "https://raw.githubusercontent.com/StikDebug/StikJIT/$STIKJIT/LICENSE" -o $A/StikJIT-LICENSE.txt
+          zip -qry "$RUNNER_TEMP/AyudanteJIT.zip" $A
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view ayudante-jit -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create ayudante-jit -R "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Ayudante de JIT (en pruebas)" \
+              --notes "Extensión de BENJA con StikJIT $STIKJIT (MPL-2.0, sin cambios: https://github.com/StikDebug/StikJIT). Sin emparejamiento ni datos personales."
+          gh release upload ayudante-jit "$RUNNER_TEMP/AyudanteJIT.zip" --clobber -R "$GITHUB_REPOSITORY"

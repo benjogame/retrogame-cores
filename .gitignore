@@ -2,3 +2,5 @@ ci/bench/3ds/build/
 *.elf
 *.smdh
 *.map
+ayudante-jit/StikJIT.xcframework/
+ayudante-jit/*.xcodeproj/
