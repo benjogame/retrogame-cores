@@ -185,6 +185,17 @@ void retro_init()
 	// Antes de crear la máquina: su hilo ya compila código al arrancar.
 	CodeGen_ResetExecPool();
 	CodeGen_ExecAlloc = Play_ExecAlloc;''')
+# Al salir: Release() borra los programas de OpenGL, y se llamaba en cada vuelta mientras la consola terminaba de parar.
+# Si entre dos vueltas llegaba otra imagen, se dibujaba con un programa ya borrado y la app se cerraba. Ahora se atienden
+# las imágenes pendientes hasta que para, y se libera todo una sola vez.
+patch(ml, """				std::this_thread::yield();
+				gsHandler->Release();
+			}
+""", """				std::this_thread::yield();
+				gsHandler->FlushMailBox();
+			}
+			gsHandler->Release();
+""")
 # El aviso «sin JIT no se puede» solo se compilaba con -DIOS, que esta receta no define: sin él, Play! aceptaba
 # el juego sin JIT y la app se cerraba.
 patch(ml, "#if defined(IOS)", "#if defined(IOS) || defined(__APPLE__)")
