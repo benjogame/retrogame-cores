@@ -19,5 +19,5 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         TARGETED_DEVICE_FAMILY: "1,2"
         LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
-        # StikJIT no se ofrece como biblioteca «segura para extensiones»; esta app no va a la App Store.
-        APPLICATION_EXTENSION_API_ONLY: NO
+        # Requisito de toda extensión; StikJIT está pensado justo para vivir en una.
+        APPLICATION_EXTENSION_API_ONLY: YES
